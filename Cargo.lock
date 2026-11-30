@@ -1884,9 +1884,9 @@ dependencies = [
 
 [[package]]
 name = "gcloud-observability"
-version = "0.31.0"
+version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bca64f170aac89c18178847ef1157ccd7ac210fb992c43fbaad9a9a0ecf3a4b3"
+checksum = "abc4113ffe2c09090ae3a522154eb5c822de90f23ae8331b4e15e430f7e2634a"
 dependencies = [
  "futures",
  "gcloud-sdk",
@@ -1900,16 +1900,16 @@ dependencies = [
 
 [[package]]
 name = "gcloud-sdk"
-version = "0.33.3"
+version = "0.34.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bfbb81834c9b141d0e2f1f16178e265a90479544175b3a850bad424a449a570a"
+checksum = "33a3b27fa5b90fc911e2601d780372fdd3f7654030330fa1c356467f456bd468"
 dependencies = [
  "async-trait",
  "bytes",
  "futures",
  "google-cloud-auth",
  "hyper",
- "jiff 0.2.46",
+ "jiff 1.0.3",
  "once_cell",
  "prost",
  "prost-types",

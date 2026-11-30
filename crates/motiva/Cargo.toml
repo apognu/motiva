@@ -30,7 +30,7 @@ metrics-exporter-prometheus = { version = "0.18.1", default-features = false, fe
 ] }
 mimalloc = { version = "0.1.52" }
 opentelemetry = { version = "0.33", features = ["trace"] }
-gcloud-observability = { version = "0.31", optional = true, default-features = false, features = [
+gcloud-observability = { version = "0.32", optional = true, default-features = false, features = [
   "trace-api",
   "tls-roots",
   "auth-default-crypto",
