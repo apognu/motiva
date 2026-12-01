@@ -19,13 +19,13 @@ axum = { version = "0.8.4", features = ["macros"] }
 axum-extra = { version = "0.12.5", features = ["query", "typed-header"] }
 axum-macros = "0.5.0"
 base64 = "0.23.1"
-gcp_auth = { version = "0.12.3", features = ["aws-lc-rs"], optional = true }
+gcp_auth = { version = "0.13.0", features = ["aws-lc-rs"], optional = true }
 itertools = "0.15.0"
 jiff = { version = "1.0.0", features = ["serde"] }
 json-subscriber = "0.3.0"
 libmotiva = { path = "../libmotiva" }
-metrics = "0.24.2"
-metrics-exporter-prometheus = { version = "0.18.1", default-features = false, features = [
+metrics = "0.25.0"
+metrics-exporter-prometheus = { version = "0.19.0", default-features = false, features = [
   "http-listener",
 ] }
 mimalloc = { version = "0.1.52" }
