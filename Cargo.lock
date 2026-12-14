@@ -4963,9 +4963,9 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "std-macro-extensions"
-version = "11.0.0"
+version = "11.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8b1e2353dff8375c5c807b4816b25008386acc0843af546741af1ac202b96f9"
+checksum = "a3e62bbc784cbdf70ed2646c58f9d1990d969fca0759a8c7cfc1f2786572749f"
 
 [[package]]
 name = "strsim"
