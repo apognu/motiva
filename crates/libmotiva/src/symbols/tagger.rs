@@ -1,300 +1,278 @@
-use std::{collections::HashMap, io::BufReader, sync::LazyLock};
-
-use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
-use serde_jsonlines::JsonLinesReader;
-
-use crate::matching::{
-  extractors::tokenize_names,
-  replacers::{Dictionaries, RigourData},
+use std::{
+  collections::{BTreeMap, BTreeSet, HashMap},
+  io::BufReader,
+  ops::Range,
+  sync::LazyLock,
 };
 
-use super::{Symbol, SymbolCategory};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_jsonlines::JsonLinesReader;
 
-pub(crate) struct Tagger {
-  automaton: AhoCorasick,
-  symbols: Vec<Vec<Symbol>>,
+use crate::{
+  matching::{
+    needles::Needles,
+    replacers::RigourData,
+    text::{casefold, tokenize_name},
+  },
+  symbols::{Symbol, SymbolCategory},
+};
+
+pub(crate) static ORG_TAGGER: LazyLock<Tagger> = LazyLock::new(|| {
+  let mut builder = Builder::default();
+
+  builder.add_ordinals();
+  builder.add_org_symbols();
+  builder.add_org_types();
+  builder.add_territories();
+
+  builder.build()
+});
+
+pub(crate) static PERSON_TAGGER: LazyLock<Tagger> = LazyLock::new(|| {
+  let mut builder = Builder::default();
+
+  builder.add_ordinals();
+  builder.add_person_symbols();
+  builder.add_person_names();
+
+  builder.build()
+});
+
+pub(crate) struct Tagger(Needles<Vec<Symbol>>);
+
+pub(crate) struct Tagged<'t> {
+  pub(crate) tokens: Range<usize>,
+  pub(crate) symbol: &'t Symbol,
 }
 
 impl Tagger {
-  fn new(mapping: HashMap<String, Vec<Symbol>>) -> Self {
-    let mut patterns = Vec::new();
-    let mut symbols = Vec::new();
+  /// Finds the known phrases among the tokens of a casefolded name.
+  pub(crate) fn tag(&self, tokens: &[String]) -> Vec<Tagged<'_>> {
+    let mut bounds = Vec::with_capacity(tokens.len());
+    let mut offset = 0;
 
-    for (pattern, syms) in mapping {
-      if pattern.is_empty() {
+    for token in tokens {
+      bounds.push(offset..offset + token.len());
+      offset += token.len() + 1;
+    }
+
+    self
+      .0
+      .find_overlapping(&tokens.join(" "))
+      .filter_map(|found| {
+        let first = bounds.iter().position(|bound| bound.start == found.start)?;
+        let last = bounds.iter().position(|bound| bound.end == found.end)?;
+
+        Some(found.payload.iter().map(move |symbol| Tagged { tokens: first..last + 1, symbol }))
+      })
+      .flatten()
+      .collect()
+  }
+
+  /// Splits a name into its tokens, followed by the known phrases it contains.
+  pub(crate) fn tag_name(&self, name: &str) -> Vec<(String, Option<Symbol>)> {
+    let tokens = tokenize_name(&casefold(name));
+    let tagged = self
+      .tag(&tokens)
+      .into_iter()
+      .map(|tagged| (tokens[tagged.tokens].join(" "), Some(tagged.symbol.clone())))
+      .collect::<Vec<_>>();
+
+    tokens.into_iter().map(|token| (token, None)).chain(tagged).collect()
+  }
+}
+
+#[derive(Deserialize)]
+struct Ordinal {
+  forms: Vec<String>,
+  number: u32,
+}
+
+#[derive(Deserialize)]
+struct SymbolsDictionary {
+  org_symbols: BTreeMap<String, Vec<String>>,
+  org_domains: BTreeMap<String, Vec<String>>,
+  person_symbols: BTreeMap<String, Vec<String>>,
+  person_name_parts: BTreeMap<String, Vec<String>>,
+  person_nick: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Deserialize)]
+struct OrgType {
+  display: Option<String>,
+  compare: Option<String>,
+  generic: Option<String>,
+  #[serde(default)]
+  aliases: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Territory {
+  code: String,
+  name: String,
+  full_name: Option<String>,
+  #[serde(default)]
+  names_strong: Vec<String>,
+}
+
+fn read_json<T: DeserializeOwned>(path: &str) -> T {
+  let file = RigourData::get(path).unwrap_or_else(|| panic!("could not read {path}"));
+
+  serde_json::from_slice(&file.data).unwrap_or_else(|err| panic!("could not parse {path}: {err}"))
+}
+
+/// Phrases are normalized like the names they are looked up in.
+fn normalize(phrase: &str) -> String {
+  tokenize_name(&casefold(phrase)).join(" ")
+}
+
+#[derive(Default)]
+struct Builder {
+  phrases: HashMap<String, Vec<Symbol>>,
+}
+
+impl Builder {
+  fn add(&mut self, phrase: String, symbol: &Symbol) {
+    if phrase.is_empty() {
+      return;
+    }
+
+    let symbols = self.phrases.entry(phrase).or_default();
+
+    if !symbols.contains(symbol) {
+      symbols.push(symbol.clone());
+    }
+  }
+
+  fn add_group(&mut self, category: SymbolCategory, group: BTreeMap<String, Vec<String>>) {
+    for (key, phrases) in group {
+      let symbol = Symbol::new(category, key.to_uppercase());
+
+      for phrase in phrases {
+        self.add(normalize(&phrase), &symbol);
+      }
+    }
+  }
+
+  fn add_ordinals(&mut self) {
+    for ordinal in read_json::<Vec<Ordinal>>("text/ordinals.json") {
+      let symbol = Symbol::new(SymbolCategory::Numeric, ordinal.number.to_string());
+
+      for form in ordinal.forms {
+        self.add(normalize(&form), &symbol);
+      }
+    }
+  }
+
+  fn add_org_symbols(&mut self) {
+    let dictionary = read_json::<SymbolsDictionary>("names/symbols.json");
+
+    self.add_group(SymbolCategory::Symbol, dictionary.org_symbols);
+    self.add_group(SymbolCategory::Domain, dictionary.org_domains);
+  }
+
+  fn add_org_types(&mut self) {
+    for org_type in read_json::<Vec<OrgType>>("names/org_types.json") {
+      let Some(generic) = org_type.generic else {
+        continue;
+      };
+
+      let symbol = Symbol::new(SymbolCategory::OrgClass, generic);
+
+      for phrase in org_type.display.iter().chain(&org_type.compare).chain(&org_type.aliases) {
+        self.add(normalize(phrase), &symbol);
+      }
+    }
+  }
+
+  fn add_territories(&mut self) {
+    let file = RigourData::get("territories/data.jsonl").expect("could not read territories");
+
+    for territory in JsonLinesReader::new(BufReader::new(file.data.as_ref())).read_all::<Territory>() {
+      let territory = territory.expect("could not parse territories");
+      let symbol = Symbol::new(SymbolCategory::Location, territory.code);
+
+      for name in [territory.name].iter().chain(&territory.full_name).chain(&territory.names_strong) {
+        self.add(normalize(name), &symbol);
+      }
+    }
+  }
+
+  fn add_person_symbols(&mut self) {
+    let dictionary = read_json::<SymbolsDictionary>("names/symbols.json");
+
+    self.add_group(SymbolCategory::Symbol, dictionary.person_symbols);
+    self.add_group(SymbolCategory::Name, dictionary.person_name_parts);
+    self.add_group(SymbolCategory::Nick, dictionary.person_nick);
+  }
+
+  fn add_person_names(&mut self) {
+    let file = RigourData::get("names/person_names.txt").expect("could not read person names dictionary");
+
+    for line in String::from_utf8_lossy(&file.data).lines() {
+      let Some((names, id)) = line.trim().rsplit_once(" => ") else {
+        continue;
+      };
+
+      let symbol = Symbol::new(SymbolCategory::Name, id);
+      let names = names.split(", ").map(normalize).filter(|name| !name.is_empty()).collect::<BTreeSet<_>>();
+
+      // A name that is only equivalent to itself brings nothing over comparing it directly.
+      if names.len() < 2 {
         continue;
       }
-      patterns.push(pattern);
-      symbols.push(syms);
-    }
 
-    let automaton = AhoCorasickBuilder::new()
-      .match_kind(MatchKind::LeftmostLongest)
-      .ascii_case_insensitive(true)
-      .build(patterns)
-      .expect("failed to build Aho-Corasick automaton");
-
-    Tagger { automaton, symbols }
-  }
-
-  pub(crate) fn tag(&self, text: &str) -> Vec<(String, Option<Symbol>)> {
-    let mut results = Vec::new();
-
-    let tokens: Vec<String> = tokenize_names([text].iter()).next().unwrap_or_default();
-
-    if tokens.is_empty() {
-      return results;
-    }
-
-    for token in &tokens {
-      results.push((unaccent::unaccent(token), None));
-    }
-
-    let normalized = unaccent::unaccent(tokens.join(" "));
-
-    for mat in self.automaton.find_iter(&normalized) {
-      let pattern_index = mat.pattern().as_usize();
-      let matched_text = &normalized[mat.start()..mat.end()];
-
-      if self.is_token_boundary(&normalized, mat.start(), mat.end()) {
-        for symbol in &self.symbols[pattern_index] {
-          results.push((matched_text.to_string(), Some(symbol.clone())));
-        }
-      }
-    }
-
-    results
-  }
-
-  fn is_token_boundary(&self, text: &str, start: usize, end: usize) -> bool {
-    let start_ok = start == 0 || text[..start].chars().last().is_some_and(|c| c.is_whitespace());
-    let end_ok = end == text.len() || text[end..].chars().next().is_some_and(|c| c.is_whitespace());
-    start_ok && end_ok
-  }
-}
-
-pub static ORG_TAGGER: LazyLock<Tagger> = LazyLock::new(|| {
-  let mut mapping: HashMap<String, Vec<Symbol>> = HashMap::new();
-
-  add_org_symbols(&mut mapping);
-  // TODO: org domains are .py only
-  add_org_types(&mut mapping);
-  add_org_territories(&mut mapping);
-  add_ordinals(&mut mapping);
-
-  Tagger::new(mapping)
-});
-
-pub static PERSON_TAGGER: LazyLock<Tagger> = LazyLock::new(|| {
-  let mut mapping: HashMap<String, Vec<Symbol>> = HashMap::new();
-
-  add_ordinals(&mut mapping);
-  add_person_names(&mut mapping);
-  add_person_symbols(&mut mapping);
-
-  Tagger::new(mapping)
-});
-
-fn add_org_symbols(mapping: &mut HashMap<String, Vec<Symbol>>) {
-  use crate::matching::replacers::Dictionaries;
-  use serde::Deserialize;
-  use std::collections::HashMap as StdHashMap;
-
-  #[derive(Deserialize)]
-  struct SymbolsDictionary {
-    org_symbols: Option<StdHashMap<String, Vec<String>>>,
-  }
-
-  let Some(file) = Dictionaries::get("names/symbols.yml") else {
-    return;
-  };
-
-  let Ok(dictionary) = serde_yaml::from_slice::<SymbolsDictionary>(&file.data) else {
-    return;
-  };
-
-  if let Some(person_symbols) = dictionary.org_symbols {
-    for (key, values) in person_symbols {
-      let symbol = Symbol::new(SymbolCategory::Symbol, key.to_uppercase());
-      for value in values {
-        let normalized = value.to_lowercase();
-        mapping.entry(normalized).or_default().push(symbol.clone());
-      }
-    }
-  }
-}
-
-fn add_org_types(mapping: &mut HashMap<String, Vec<Symbol>>) {
-  use serde::Deserialize;
-
-  #[derive(Deserialize)]
-  struct OrgTypeDictionary {
-    types: Vec<OrgTypeDictionaryEntry>,
-  }
-
-  #[derive(Deserialize)]
-  struct OrgTypeDictionaryEntry {
-    generic: Option<String>,
-    compare: Option<String>,
-    aliases: Vec<String>,
-  }
-
-  let file = Dictionaries::get("names/org_types.yml").expect("could not read org types dictionary");
-  let dictionary: OrgTypeDictionary = serde_yaml::from_slice(&file.data).expect("could not unmarshal org type dictionary");
-
-  for item in dictionary.types {
-    let Some(main) = item.generic else {
-      continue;
-    };
-
-    let symbol = Symbol::new(SymbolCategory::OrgClass, main.to_uppercase());
-    let normalized = tokenize_names([main].iter()).next().unwrap().join("");
-
-    mapping.entry(normalized).or_default().push(symbol.clone());
-
-    if let Some(compare) = item.compare {
-      let normalized = tokenize_names([compare].iter()).next().unwrap().join("");
-
-      mapping.entry(normalized).or_default().push(symbol.clone());
-    }
-
-    for form in item.aliases {
-      let normalized = tokenize_names([form].iter()).next().unwrap().join("");
-
-      mapping.entry(normalized).or_default().push(symbol.clone());
-    }
-  }
-}
-
-fn add_org_territories(mapping: &mut HashMap<String, Vec<Symbol>>) {
-  use serde::Deserialize;
-
-  #[derive(Deserialize)]
-  struct OrgTerritory {
-    code: String,
-    #[serde(default)]
-    names_strong: Vec<String>,
-    name: String,
-    full_name: String,
-  }
-
-  let file = RigourData::get("territories/data.jsonl").expect("could not read org territories dictionary");
-  let dictionary = JsonLinesReader::new(BufReader::new(file.data.as_ref()))
-    .read_all::<OrgTerritory>()
-    .collect::<Result<Vec<_>, _>>()
-    .expect("could not read org territories dictionary");
-
-  for item in dictionary {
-    let symbol = Symbol::new(SymbolCategory::Location, item.code);
-
-    for name in item.names_strong.into_iter().chain([item.full_name, item.name]) {
-      let normalized = tokenize_names([name].iter()).next().unwrap().join("");
-
-      mapping.entry(normalized).or_default().push(symbol.clone());
-    }
-  }
-}
-
-fn add_ordinals(mapping: &mut HashMap<String, Vec<Symbol>>) {
-  use crate::matching::replacers::Dictionaries;
-  use serde::Deserialize;
-  use std::collections::HashMap as StdHashMap;
-
-  #[derive(Deserialize)]
-  struct OrdinalsDictionary {
-    ordinals: StdHashMap<usize, Vec<String>>,
-  }
-
-  let file = Dictionaries::get("text/ordinals.yml").expect("could not read ordinals dictionary");
-  let dictionary: OrdinalsDictionary = serde_yaml::from_slice(&file.data).expect("could not unmarshal ordinals dictionary");
-
-  for (key, items) in dictionary.ordinals {
-    let symbol = Symbol::new(SymbolCategory::Numeric, key.to_string());
-    let key_str = key.to_string();
-    mapping.entry(key_str).or_default().push(symbol.clone());
-
-    for item in items {
-      let normalized = item.to_lowercase();
-      mapping.entry(normalized).or_default().push(symbol.clone());
-    }
-  }
-}
-
-fn add_person_names(mapping: &mut HashMap<String, Vec<Symbol>>) {
-  use crate::matching::replacers::RigourData;
-
-  let Some(file) = RigourData::get("names/persons.txt") else {
-    return;
-  };
-
-  let content = String::from_utf8_lossy(&file.data);
-
-  for line in content.lines() {
-    if line.trim().is_empty() || line.starts_with('#') {
-      continue;
-    }
-
-    if let Some((names_part, qid_part)) = line.split_once(" => ") {
-      let qid = qid_part[1..].trim();
-      let symbol = Symbol::new(SymbolCategory::Name, qid);
-
-      for name in names_part.split(',') {
-        let normalized = unaccent::unaccent(name.trim().to_lowercase());
-        if !normalized.is_empty() {
-          mapping.entry(normalized).or_default().push(symbol.clone());
-        }
-      }
-    }
-  }
-}
-
-fn add_person_symbols(mapping: &mut HashMap<String, Vec<Symbol>>) {
-  use crate::matching::replacers::Dictionaries;
-  use serde::Deserialize;
-  use std::collections::HashMap as StdHashMap;
-
-  #[derive(Deserialize)]
-  struct SymbolsDictionary {
-    person_symbols: Option<StdHashMap<String, Vec<String>>>,
-    person_names: Option<StdHashMap<String, Vec<String>>>,
-    person_nick: Option<StdHashMap<String, Vec<String>>>,
-  }
-
-  let Some(file) = Dictionaries::get("names/symbols.yml") else {
-    return;
-  };
-
-  let Ok(dictionary) = serde_yaml::from_slice::<SymbolsDictionary>(&file.data) else {
-    return;
-  };
-
-  if let Some(person_symbols) = dictionary.person_symbols {
-    for (key, values) in person_symbols {
-      let symbol = Symbol::new(SymbolCategory::Symbol, key.to_uppercase());
-      for value in values {
-        let normalized = value.to_lowercase();
-        mapping.entry(normalized).or_default().push(symbol.clone());
+      for name in names {
+        self.add(name, &symbol);
       }
     }
   }
 
-  if let Some(person_names) = dictionary.person_names {
-    for (key, values) in person_names {
-      let symbol = Symbol::new(SymbolCategory::Name, key.to_uppercase());
-      for value in values {
-        let normalized = value.to_lowercase();
-        mapping.entry(normalized).or_default().push(symbol.clone());
-      }
-    }
+  fn build(self) -> Tagger {
+    Tagger(Needles::new(self.phrases))
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use crate::symbols::tagger::{ORG_TAGGER, PERSON_TAGGER, Tagger};
+
+  fn tag(tagger: &Tagger, name: &str) -> Vec<(String, String)> {
+    tagger.tag_name(name).into_iter().filter_map(|(text, symbol)| Some((text, symbol?.to_string()))).collect()
   }
 
-  if let Some(person_nick) = dictionary.person_nick {
-    for (key, values) in person_nick {
-      let symbol = Symbol::new(SymbolCategory::Nick, key.to_uppercase());
-      for value in values {
-        let normalized = value.to_lowercase();
-        mapping.entry(normalized).or_default().push(symbol.clone());
-      }
-    }
+  fn tagged(text: &str, symbol: &str) -> (String, String) {
+    (text.to_string(), symbol.to_string())
+  }
+
+  #[test]
+  fn person_names() {
+    assert!(tag(&PERSON_TAGGER, "Ovsei Petrov").contains(&tagged("ovsei", "NAME:Q10000006")));
+    assert!(tag(&PERSON_TAGGER, "ОВСЕЙ Петров").contains(&tagged("овсей", "NAME:Q10000006")));
+  }
+
+  #[test]
+  fn org_symbols() {
+    assert!(tag(&ORG_TAGGER, "Gazprom Holding").contains(&tagged("holding", "SYMBOL:HOLDING")));
+    assert!(tag(&ORG_TAGGER, "Saudi Arabia Bank").contains(&tagged("bank", "DOMAIN:BANK")));
+  }
+
+  #[test]
+  fn phrases_of_several_words() {
+    assert!(tag(&ORG_TAGGER, "Saudi Arabia Bank").contains(&tagged("saudi arabia", "LOC:sa")));
+    assert!(tag(&ORG_TAGGER, "Gazprom Limited Liability Company").contains(&tagged("limited liability company", "ORGCLS:LLC")));
+  }
+
+  #[test]
+  fn token_positions() {
+    let tokens = ["bank", "of", "saudi", "arabia"].map(str::to_string);
+    let positions = ORG_TAGGER
+      .tag(&tokens)
+      .into_iter()
+      .filter(|tagged| tagged.symbol.id == "sa")
+      .map(|tagged| tagged.tokens)
+      .collect::<Vec<_>>();
+
+    assert_eq!(positions, vec![2..4]);
   }
 }

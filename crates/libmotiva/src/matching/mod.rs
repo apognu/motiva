@@ -29,7 +29,9 @@ pub(crate) mod logic_v1;
 pub(crate) mod marble_v0;
 pub(crate) mod name_based;
 pub(crate) mod name_qualified;
+pub(crate) mod needles;
 pub(crate) mod replacers;
+pub(crate) mod text;
 pub(crate) mod validators;
 
 /// Matching algorithms supported by motiva
