@@ -22,6 +22,7 @@ use crate::{
   scoring::ScoringOptions,
 };
 
+pub(crate) mod addresses;
 pub(crate) mod comparers;
 pub(crate) mod extractors;
 pub(crate) mod latinize;
@@ -29,7 +30,11 @@ pub(crate) mod logic_v1;
 pub(crate) mod marble_v0;
 pub(crate) mod name_based;
 pub(crate) mod name_qualified;
+pub(crate) mod names;
+pub(crate) mod needles;
 pub(crate) mod replacers;
+pub(crate) mod text;
+pub(crate) mod translit;
 pub(crate) mod validators;
 
 /// Matching algorithms supported by motiva
@@ -287,7 +292,9 @@ pub struct MatchParams {
   pub index_type: IndexType,
   #[serde(default)]
   pub match_candidates: usize,
-  /// How many names to sample from the list of names and aliases
+  /// How many names to sample from the list of names and aliases.
+  ///
+  /// Ignored on indices created by yente 5.6 and later, where all names are searched.
   #[serde_inline_default(10)]
   pub name_sample_size: usize,
   /// Return a per-feature `explanations` object detailing how each feature

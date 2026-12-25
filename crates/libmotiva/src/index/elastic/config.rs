@@ -1,9 +1,8 @@
-use std::{fmt::Display, sync::PoisonError};
+use std::{collections::BTreeSet, fmt::Display, sync::PoisonError};
 
 use ahash::HashMap;
-use opensearch::indices::IndicesGetMappingParts;
+use opensearch::indices::IndicesGetAliasParts;
 use reqwest::StatusCode;
-use serde::Deserialize;
 
 use crate::{ElasticsearchProvider, EsAuthMethod, EsTlsVerification, MotivaError, index::IndexProvider};
 
@@ -14,10 +13,25 @@ pub struct EsOptions<'o> {
   pub index_name: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Index format, derived from yente's `INDEX_VERSION`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord)]
 pub enum IndexVersion {
   V4,
   V5,
+  V5_6,
+}
+
+impl IndexVersion {
+  const FIRST_V5_INDEX_VERSION: u16 = 16;
+  const FIRST_V5_6_INDEX_VERSION: u16 = 21;
+
+  pub(crate) fn from_index_version(version: u16) -> IndexVersion {
+    match version {
+      ..Self::FIRST_V5_INDEX_VERSION => IndexVersion::V4,
+      Self::FIRST_V5_INDEX_VERSION..Self::FIRST_V5_6_INDEX_VERSION => IndexVersion::V5,
+      _ => IndexVersion::V5_6,
+    }
+  }
 }
 
 impl Display for IndexVersion {
@@ -28,25 +42,10 @@ impl Display for IndexVersion {
       match self {
         IndexVersion::V4 => "v4",
         IndexVersion::V5 => "v5",
+        IndexVersion::V5_6 => "v5.6",
       }
     )
   }
-}
-
-#[derive(Deserialize)]
-pub(crate) struct MappingIndex {
-  pub(crate) mappings: MappingIndexMappings,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct MappingIndexMappings {
-  #[serde(rename = "_source")]
-  pub(crate) source: MappingIndexSource,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct MappingIndexSource {
-  pub(crate) excludes: Vec<String>,
 }
 
 impl ElasticsearchProvider {
@@ -87,40 +86,53 @@ impl ElasticsearchProvider {
   }
 
   pub(crate) async fn detect_index_version(&self) -> Result<IndexVersion, MotivaError> {
-    let mappings = self
+    let aliases = self
       .es
       .indices()
-      .get_mapping(IndicesGetMappingParts::Index(&[&self.main_index]))
+      .get_alias(IndicesGetAliasParts::Name(&[&self.main_index]))
       .send()
       .await
-      .inspect_err(|err| tracing::warn!(error = %err, index = self.main_index, "could not fetch index mapping"))?;
+      .inspect_err(|err| tracing::warn!(error = %err, index = self.main_index, "could not fetch index aliases"))?;
 
-    if mappings.status_code() != StatusCode::OK {
-      tracing::warn!(status = %mappings.status_code(), index = self.main_index, "index mapping request returned an unexpected status code");
+    if aliases.status_code() != StatusCode::OK {
+      tracing::warn!(status = %aliases.status_code(), index = self.main_index, "index alias request returned an unexpected status code");
 
       Err(MotivaError::MissingIndex(self.main_index.to_string()))?
     }
 
-    let mappings: HashMap<String, MappingIndex> = mappings
+    let aliases: HashMap<String, serde_json::Value> = aliases
       .json()
       .await
-      .inspect_err(|err| tracing::warn!(error = %err, index = self.main_index, "could not parse index mapping response"))?;
+      .inspect_err(|err| tracing::warn!(error = %err, index = self.main_index, "could not parse index alias response"))?;
 
-    for (_, index) in mappings {
-      if index.mappings.source.excludes.contains(&"name_symbols".to_string()) {
-        tracing::info!(version = ?IndexVersion::V5, "detected indexed version");
-        return Ok(IndexVersion::V5);
-      }
-      if index.mappings.source.excludes.contains(&"name_keys".to_string()) {
-        tracing::info!(version = ?IndexVersion::V4, "detected indexed version");
-        return Ok(IndexVersion::V4);
-      }
+    let versions = aliases.keys().filter_map(|name| parse_index_version(&self.main_index, name)).collect::<BTreeSet<_>>();
+
+    let Some(&version) = versions.first() else {
+      tracing::warn!(index = self.main_index, "could not find a backing index with a recognizable version");
+
+      return Err(MotivaError::OtherError(anyhow::anyhow!("index {} has no backing index with a recognizable version", self.main_index)));
+    };
+
+    if versions.len() > 1 {
+      tracing::warn!(index = self.main_index, versions = ?versions, "backing indices have heterogeneous versions, using the oldest");
     }
 
-    tracing::warn!(index = self.main_index, "index has an unrecognized mapping");
+    let index_version = IndexVersion::from_index_version(version);
 
-    Err(MotivaError::OtherError(anyhow::anyhow!("index {} has an unrecognized mapping", self.main_index)))
+    tracing::info!(version = %index_version, index_version = version, "detected indexed version");
+
+    Ok(index_version)
   }
+}
+
+/// Extract yente's `INDEX_VERSION` from a backing index name.
+///
+/// Backing indices are named `{alias}-{dataset}-{system_version}-{dataset_version}`,
+/// where the system version starts with the three-digit index version.
+fn parse_index_version(alias: &str, name: &str) -> Option<u16> {
+  let system_version = name.strip_prefix(alias)?.strip_prefix('-')?.split('-').nth(1)?;
+
+  system_version.get(..3)?.parse().ok()
 }
 
 #[cfg(test)]
@@ -145,6 +157,31 @@ mod tests {
   fn index_version_display() {
     assert_eq!(IndexVersion::V4.to_string(), "v4");
     assert_eq!(IndexVersion::V5.to_string(), "v5");
+    assert_eq!(IndexVersion::V5_6.to_string(), "v5.6");
+  }
+
+  #[test]
+  fn index_version_from_index_version() {
+    assert_eq!(IndexVersion::from_index_version(9), IndexVersion::V4);
+    assert_eq!(IndexVersion::from_index_version(14), IndexVersion::V4);
+    assert_eq!(IndexVersion::from_index_version(16), IndexVersion::V5);
+    assert_eq!(IndexVersion::from_index_version(20), IndexVersion::V5);
+    assert_eq!(IndexVersion::from_index_version(21), IndexVersion::V5_6);
+    assert_eq!(IndexVersion::from_index_version(42), IndexVersion::V5_6);
+  }
+
+  #[test]
+  fn parse_index_version() {
+    use super::parse_index_version;
+
+    assert_eq!(parse_index_version("yente-entities", "yente-entities-default-021a041200-20261225065443-ezf"), Some(21));
+    assert_eq!(parse_index_version("yente-entities", "yente-entities-sanctions-016-20250901000000"), Some(16));
+    assert_eq!(parse_index_version("yente-entities", "yente-entities-default-014004011-20240101-abc"), Some(14));
+
+    assert_eq!(parse_index_version("yente-entities", "yente-entities-default"), None);
+    assert_eq!(parse_index_version("yente-entities", "yente-entities-default-ab1-20250901"), None);
+    assert_eq!(parse_index_version("yente-entities", "yente-entitiesfoo-default-021-20250901"), None);
+    assert_eq!(parse_index_version("yente-entities", "other-entities-default-021-20250901"), None);
   }
 
   fn provider(server: &MockServer) -> ElasticsearchProvider {
@@ -169,38 +206,61 @@ mod tests {
     }
   }
 
-  async fn detect_with_excludes(excludes: &str) -> Result<IndexVersion, MotivaError> {
-    let server = MockServer::start().await;
+  async fn mount_aliases(server: &MockServer, indices: &[&str]) {
+    let body = indices
+      .iter()
+      .map(|index| (index.to_string(), json!({ "aliases": { "yente-entities": {} } })))
+      .collect::<serde_json::Map<_, _>>();
 
     Mock::given(method("GET"))
-      .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-          "yente-entities": {
-              "mappings": {
-                  "_source": {
-                      "excludes":[excludes]
-                  }
-              }
-          }
-      })))
-      .mount(&server)
+      .and(path("/_alias/yente-entities"))
+      .respond_with(ResponseTemplate::new(200).set_body_json(body))
+      .mount(server)
       .await;
+  }
+
+  async fn detect_with_indices(indices: &[&str]) -> Result<IndexVersion, MotivaError> {
+    let server = MockServer::start().await;
+
+    mount_aliases(&server, indices).await;
 
     provider(&server).detect_index_version().await
   }
 
   #[tokio::test]
+  async fn detect_index_version_v5_6() {
+    let version = detect_with_indices(&["yente-entities-default-021a041200-20261225065443-ezf"]).await.unwrap();
+
+    assert_eq!(version, IndexVersion::V5_6);
+  }
+
+  #[tokio::test]
   async fn detect_index_version_v5() {
-    assert_eq!(detect_with_excludes("name_symbols").await.unwrap(), IndexVersion::V5);
+    let version = detect_with_indices(&["yente-entities-default-016a040800-20250901000000-abc"]).await.unwrap();
+
+    assert_eq!(version, IndexVersion::V5);
   }
 
   #[tokio::test]
   async fn detect_index_version_v4() {
-    assert_eq!(detect_with_excludes("name_keys").await.unwrap(), IndexVersion::V4);
+    let version = detect_with_indices(&["yente-entities-default-014004011-20240101000000-abc"]).await.unwrap();
+
+    assert_eq!(version, IndexVersion::V4);
+  }
+
+  #[tokio::test]
+  async fn detect_index_version_heterogeneous_uses_oldest() {
+    let version = detect_with_indices(&["yente-entities-sanctions-021a041200-20261225065443-ezf", "yente-entities-peps-016a040800-20250901000000-abc"])
+      .await
+      .unwrap();
+
+    assert_eq!(version, IndexVersion::V5);
   }
 
   #[tokio::test]
   async fn detect_index_version_unrecognized() {
-    assert!(detect_with_excludes("something_else").await.is_err());
+    assert!(detect_with_indices(&["yente-entities-default"]).await.is_err());
+    assert!(detect_with_indices(&[]).await.is_err());
   }
 
   #[tokio::test]
@@ -218,13 +278,7 @@ mod tests {
   async fn refresh_index_state_ready() {
     let server = MockServer::start().await;
 
-    Mock::given(method("GET"))
-      .and(path("/yente-entities/_mapping"))
-      .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-          "yente-entities": { "mappings": { "_source": { "excludes": ["name_keys"] } } }
-      })))
-      .mount(&server)
-      .await;
+    mount_aliases(&server, &["yente-entities-default-014004011-20240101000000-abc"]).await;
 
     Mock::given(method("GET"))
       .and(path("/_cluster/health/yente-entities"))
@@ -244,14 +298,7 @@ mod tests {
   async fn refresh_index_state_ready_with_scoped_index() {
     let server = MockServer::start().await;
 
-    // Recognized mapping (V5), healthy cluster, and a scoped index
-    Mock::given(method("GET"))
-      .and(path("/yente-entities/_mapping"))
-      .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-          "yente-entities": { "mappings": { "_source": { "excludes": ["name_symbols"] } } }
-      })))
-      .mount(&server)
-      .await;
+    mount_aliases(&server, &["yente-entities-default-016a040800-20250901000000-abc"]).await;
 
     Mock::given(method("GET"))
       .and(path("/_cluster/health/yente-entities"))
@@ -289,13 +336,7 @@ mod tests {
   async fn refresh_index_state_red_index() {
     let server = MockServer::start().await;
 
-    Mock::given(method("GET"))
-      .and(path("/yente-entities/_mapping"))
-      .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-          "yente-entities": { "mappings": { "_source": { "excludes": ["name_keys"] } } }
-      })))
-      .mount(&server)
-      .await;
+    mount_aliases(&server, &["yente-entities-default-014004011-20240101000000-abc"]).await;
 
     Mock::given(method("HEAD")).and(path("/yente-entities")).respond_with(ResponseTemplate::new(200)).mount(&server).await;
 
@@ -316,13 +357,7 @@ mod tests {
   async fn refresh_index_state_serverless_uses_index_exists() {
     let server = MockServer::start().await;
 
-    Mock::given(method("GET"))
-      .and(path("/yente-entities/_mapping"))
-      .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-          "yente-entities": { "mappings": { "_source": { "excludes": ["name_keys"] } } }
-      })))
-      .mount(&server)
-      .await;
+    mount_aliases(&server, &["yente-entities-default-014004011-20240101000000-abc"]).await;
 
     Mock::given(method("HEAD")).and(path("/yente-entities")).respond_with(ResponseTemplate::new(200)).mount(&server).await;
 

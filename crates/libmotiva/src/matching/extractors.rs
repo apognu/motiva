@@ -1,4 +1,4 @@
-use std::{borrow::Borrow, sync::LazyLock};
+use std::{borrow::Borrow, collections::BTreeSet, ops::RangeInclusive, sync::LazyLock};
 
 use any_ascii::any_ascii;
 use itertools::Itertools;
@@ -131,26 +131,6 @@ where
 }
 
 #[inline(always)]
-pub(crate) fn clean_address_parts<'s, I, S>(names: I) -> impl Iterator<Item = String> + Clone
-where
-  S: Borrow<str> + 's,
-  I: Iterator<Item = &'s S> + Clone + 's,
-{
-  names
-    .map(|s| {
-      latinize(s.borrow())
-        .to_lowercase()
-        .chars()
-        .map(|c| match c {
-          c if c.is_alphanumeric() || c.is_whitespace() => c,
-          _ => ' ',
-        })
-        .collect::<String>()
-    })
-    .unique()
-}
-
-#[inline(always)]
 pub(crate) fn tokenize_clean_names<'s, I, S>(names: I) -> impl Iterator<Item = String>
 where
   S: Borrow<str> + 's,
@@ -248,7 +228,7 @@ where
     .map(|part| latinize(&part).to_lowercase().chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect::<String>())
 }
 
-pub(crate) fn strip_person_prefixes(mut name: &str) -> &str {
+fn strip_person_prefixes(mut name: &str) -> &str {
   name = name.trim_start_matches(|c: char| !c.is_alphanumeric());
 
   while let Some(prefix) = STOPWORDS.0.find(name) {
@@ -276,6 +256,37 @@ where
         .collect::<Vec<_>>()
     })
     .unique()
+}
+
+/// Lengths of the tokens that are indexed with their deletion variants.
+pub(crate) const VARIANT_LENGTHS: RangeInclusive<usize> = 3..=64;
+const VARIANT_TWO_DELETIONS_LENGTH: usize = 6;
+
+pub(crate) fn deletion_variants(token: &str) -> BTreeSet<String> {
+  let chars = token.chars().collect::<Vec<_>>();
+  let mut variants = BTreeSet::from([token.to_string()]);
+
+  if !VARIANT_LENGTHS.contains(&chars.len()) {
+    return variants;
+  }
+
+  let without = |skip: &[usize]| chars.iter().enumerate().filter(|(index, _)| !skip.contains(index)).map(|(_, c)| c).collect::<String>();
+
+  for i in 0..chars.len() {
+    variants.insert(without(&[i]));
+  }
+
+  if chars.len() < VARIANT_TWO_DELETIONS_LENGTH {
+    return variants;
+  }
+
+  for i in 0..chars.len() {
+    for j in (i + 1)..chars.len() {
+      variants.insert(without(&[i, j]));
+    }
+  }
+
+  variants
 }
 
 pub(crate) fn flip_date(mut date: Vec<char>) -> Vec<char> {
@@ -390,5 +401,15 @@ mod tests {
       HashSet::<String>::from_iter(names),
       HashSet::from_iter(["vladimir", "vladimorovich", "putin", "barack", "hussein", "obama"].into_iter().map(str::to_string))
     );
+  }
+
+  #[test]
+  fn deletion_variants() {
+    assert_eq!(super::deletion_variants("ab").into_iter().collect::<Vec<_>>(), vec!["ab"]);
+    assert_eq!(super::deletion_variants("abc").into_iter().collect::<Vec<_>>(), vec!["ab", "abc", "ac", "bc"]);
+    assert_eq!(super::deletion_variants("aab").into_iter().collect::<Vec<_>>(), vec!["aa", "aab", "ab"]);
+    assert_eq!(super::deletion_variants("abcdef").len(), 1 + 6 + 15);
+    assert_eq!(super::deletion_variants("éa").len(), 1);
+    assert_eq!(super::deletion_variants(&"a".repeat(65)).len(), 1);
   }
 }

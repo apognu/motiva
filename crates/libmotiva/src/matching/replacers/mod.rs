@@ -1,9 +1,7 @@
 use aho_corasick::AhoCorasick;
 use rust_embed::Embed;
 
-pub(crate) mod addresses;
 pub(crate) mod company_types;
-pub(crate) mod ordinals;
 pub(crate) mod stopwords;
 pub(crate) mod symbols;
 
@@ -56,30 +54,18 @@ where
   out
 }
 
-pub(crate) fn remove(aho: &AhoCorasick, haystack: &str) -> String {
-  let bytes = haystack.as_bytes();
-  let mut out = String::with_capacity(haystack.len());
-  let mut cursor = 0;
+#[cfg(test)]
+mod tests {
+  use std::path::Path;
 
-  for mat in aho.find_iter(haystack) {
-    let start_is_boundary = mat.start() == 0 || {
-      if let Some(&byte) = bytes.get(mat.start().wrapping_sub(1)) {
-        !(byte as char).is_alphanumeric()
-      } else {
-        true
-      }
-    };
+  use crate::matching::replacers::RigourData;
 
-    let end_is_boundary = mat.end() == haystack.len() || { if let Some(&byte) = bytes.get(mat.end()) { !(byte as char).is_alphanumeric() } else { true } };
+  #[test]
+  fn excerpt_rigour_data_exists_upstream() {
+    let upstream = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/rigour/rust/data");
 
-    if start_is_boundary && end_is_boundary {
-      out.push_str(&haystack[cursor..mat.start()]);
-      out.push_str("");
-
-      cursor = mat.end();
+    for path in RigourData::iter() {
+      assert!(upstream.join(path.as_ref()).is_file(), "{path} is embedded in debug builds but missing from rigour data");
     }
   }
-
-  out.push_str(&haystack[cursor..]);
-  out
 }

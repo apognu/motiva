@@ -34,6 +34,9 @@ pub enum AppError {
   #[error("error from indexer: {0}")]
   IndexError(String),
 
+  #[error("{0}")]
+  QueryTooComplex(String),
+
   #[error("invalid query parameter")]
   InvalidQuery(#[from] axum::extract::rejection::QueryRejection),
 }
@@ -47,6 +50,7 @@ impl From<MotivaError> for AppError {
       MotivaError::ScopeNotFound(scope) => AppError::ScopeNotFound(scope),
       MotivaError::IndexError(err) => AppError::IndexError(err.to_string()),
       MotivaError::InvalidSchema(_) => AppError::BadRequest,
+      err @ MotivaError::QueryTooComplex(_) => AppError::QueryTooComplex(err.to_string()),
       MotivaError::ResourceNotFound => AppError::ResourceNotFound,
       MotivaError::OtherError(err) => AppError::OtherError(err),
     }
@@ -65,6 +69,7 @@ impl From<&AppError> for ApiError {
   fn from(value: &AppError) -> Self {
     match value {
       AppError::BadRequest => ApiError(StatusCode::BAD_REQUEST, value.to_string(), None),
+      AppError::QueryTooComplex(_) => ApiError(StatusCode::BAD_REQUEST, value.to_string(), None),
       AppError::InvalidCredentials => ApiError(StatusCode::UNAUTHORIZED, value.to_string(), None),
       AppError::ResourceNotFound => ApiError(StatusCode::NOT_FOUND, value.to_string(), None),
       AppError::ScopeNotFound(scope) => ApiError(StatusCode::NOT_FOUND, value.to_string(), Some(vec![format!("scope {scope} not found in the index")])),
@@ -129,6 +134,7 @@ mod tests {
         "error from indexer: index error",
       ),
       (MotivaError::InvalidSchema("invalid schema".into()), StatusCode::BAD_REQUEST, "bad request"),
+      (MotivaError::QueryTooComplex("too many names".into()), StatusCode::BAD_REQUEST, "query too complex: too many names"),
       (MotivaError::IndexUnavailable, StatusCode::SERVICE_UNAVAILABLE, "the index is not ready, please try again later"),
       (MotivaError::OtherError(anyhow::anyhow!("any error")), StatusCode::INTERNAL_SERVER_ERROR, "any error"),
     ];

@@ -24,7 +24,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use tokio::sync::mpsc;
 
-use crate::ElasticsearchProvider;
+use crate::{
+  ElasticsearchProvider,
+  index::elastic::derived::{self, DerivedField},
+};
 
 type IndexResponse = BTreeMap<String, Index>;
 
@@ -34,6 +37,13 @@ const SCROLL_KEEP_ALIVE: &str = "5m";
 
 const PAGE_FILTER: &[&str] = &["_scroll_id", "hits.total.value", "hits.hits._id", "hits.hits._source", "hits.hits.fields"];
 const BULK_FILTER: &str = "errors,items.*.status,items.*.error";
+
+/// Revision of how documents are copied, to be increased whenever what is written for them changes,
+/// so that scoped indices are built again.
+const SCOPED_FORMAT: u32 = 1;
+
+/// Size over which a page is written in several requests, as clusters reject large ones.
+const MAX_BATCH_BYTES: usize = 32 * 1024 * 1024;
 
 /// How long a single page or batch may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
@@ -122,9 +132,9 @@ struct BulkItem {
   error: Option<serde_json::Value>,
 }
 
-/// A page of source documents, as the body of a bulk request.
-struct Batch {
-  body: Bytes,
+/// A page of source documents, as the bodies of bulk requests.
+struct ReadPage {
+  batches: Vec<Bytes>,
   documents: u64,
 }
 
@@ -164,9 +174,27 @@ impl From<RequestError> for anyhow::Error {
   }
 }
 
+/// Fields that matching relies on but that are not in `_source`.
+#[derive(Debug, Default, PartialEq)]
+struct IndexOnlyFields {
+  /// Fields read from their doc values.
+  readable: Vec<String>,
+  /// Fields computed from the rest of the document.
+  derived: Vec<DerivedField>,
+}
+
+impl IndexOnlyFields {
+  fn names(&self) -> impl Iterator<Item = &str> {
+    self.readable.iter().map(String::as_str).chain(self.derived.iter().map(|field| field.name()))
+  }
+}
+
 /// Inputs a scoped index was built from, stored in its mapping's `_meta.motiva`.
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
 struct ScopedMeta {
+  /// Missing from the indices built before it was recorded.
+  #[serde(default)]
+  format: u32,
   sources: Vec<String>,
   /// Stored as a serialized JSON string because Elasticsearch's mapping parser
   /// collapses arrays of single-key objects with identical keys (e.g., multiple
@@ -209,6 +237,7 @@ async fn build_scoped_index(provider: &ElasticsearchProvider, query: serde_json:
   }
 
   let meta = ScopedMeta {
+    format: SCOPED_FORMAT,
     sources: indices.iter().map(|(name, _)| name.clone()).collect(),
     query: query.to_string(),
     excludes: property_excludes(excludes),
@@ -231,12 +260,12 @@ async fn build_scoped_index(provider: &ElasticsearchProvider, query: serde_json:
   }
 
   let new_index = format!("motiva-{}", Alphanumeric.sample_string(&mut rand::rng(), 8).to_lowercase());
-  let (index_only, final_settings) = create_index(provider, &new_index, indices, &meta).await?;
+  let (fields, final_settings) = create_index(provider, &new_index, indices, &meta).await?;
 
-  tracing::info!(index = new_index, sources = ?meta.sources, fields = ?index_only, "created new index, copying data");
+  tracing::info!(index = new_index, sources = ?meta.sources, ?fields, "created new index, copying data");
 
   let result: Result<(), anyhow::Error> = async {
-    let copied = copy_documents(provider, &meta, &query, &index_only, &new_index, options).await?;
+    let copied = copy_documents(provider, &meta, &query, &fields, &new_index, options).await?;
 
     // A failed merge only costs performance, so it is not fatal.
     if let Err(error) = force_merge(provider, &new_index).await {
@@ -348,18 +377,19 @@ async fn find_previous_index(provider: &ElasticsearchProvider) -> Result<Option<
 
 /// Create the new index from the first source, set up for a bulk load.
 ///
-/// Returns the fields to copy from doc values, and the settings the index is to
+/// Returns the fields to copy besides `_source`, and the settings the index is to
 /// be served with once it is built.
-async fn create_index(provider: &ElasticsearchProvider, name: &str, sources: Vec<(String, Index)>, meta: &ScopedMeta) -> Result<(Vec<String>, serde_json::Value), anyhow::Error> {
+async fn create_index(provider: &ElasticsearchProvider, name: &str, sources: Vec<(String, Index)>, meta: &ScopedMeta) -> Result<(IndexOnlyFields, serde_json::Value), anyhow::Error> {
   let mut sources = sources.into_iter();
 
   let (_, mut index) = sources.next().ok_or_else(|| anyhow::anyhow!("found no source index in {}", provider.main_index))?;
 
   // The new index gets the mapping of the first source, so it only knows of its fields.
-  let index_only = index_only_fields(&index.mappings);
+  let fields = index_only_fields(&index.mappings);
 
   for (source, other) in sources {
-    let unmapped = index_only_fields(&other.mappings).into_iter().filter(|field| !index_only.contains(field)).collect::<Vec<_>>();
+    let other = index_only_fields(&other.mappings);
+    let unmapped = other.names().filter(|name| !fields.names().any(|field| field == *name)).collect::<Vec<_>>();
 
     if !unmapped.is_empty() {
       tracing::warn!(index = source, fields = ?unmapped, "source index has index-only fields the scoped index does not map, they will not be copied");
@@ -374,7 +404,7 @@ async fn create_index(provider: &ElasticsearchProvider, name: &str, sources: Vec
 
   checked(provider.es.indices().create(IndicesCreateParts::Index(name)).body(index).send(), "index creation").await?;
 
-  Ok((index_only, final_settings))
+  Ok((fields, final_settings))
 }
 
 /// Remove the settings that describe the source index rather than how to build
@@ -423,23 +453,26 @@ fn apply_build_settings(settings: &mut serde_json::Value) -> Result<serde_json::
 /// and yente excludes the fields matching relies on (such as `name_parts`) from
 /// it. Those fields are only left in the inverted index and in doc values, which
 /// neither reindex scripts nor ingest pipelines can read, so they are fetched from
-/// doc values here and written back with each document.
+/// doc values here and written back with each document. Those without doc values
+/// are computed again.
 ///
 /// Documents are read in index order through a scroll: any other order makes the
 /// cluster jump around its stored fields and decompress a block for each document,
 /// which is what `search_after` on an identifier would do. The scroll also holds on
 /// to the source indices it started from if they are replaced while copying.
 ///
-/// Pages are turned into bulk requests without parsing the documents, and written
+/// Pages are turned into bulk requests without parsing the documents, unless some
+/// of their fields have to be computed, and written
 /// while the next ones are read, as the cluster should never be left waiting for
 /// them. Only one page can wait to be written, which keeps memory bounded to a few
 /// batches however far ahead of the cluster reading gets.
-async fn copy_documents(provider: &ElasticsearchProvider, meta: &ScopedMeta, query: &serde_json::Value, index_only: &[String], target: &str, options: &CopyOptions) -> Result<u64, anyhow::Error> {
+async fn copy_documents(provider: &ElasticsearchProvider, meta: &ScopedMeta, query: &serde_json::Value, fields: &IndexOnlyFields, target: &str, options: &CopyOptions) -> Result<u64, anyhow::Error> {
   let started = Instant::now();
 
   let mut scroll = Scroll {
     provider,
     options,
+    derived: &fields.derived,
     sources: meta.sources.iter().map(String::as_str).collect(),
     search: json!({
       "size": options.batch_size,
@@ -447,8 +480,8 @@ async fn copy_documents(provider: &ElasticsearchProvider, meta: &ScopedMeta, que
       "query": query,
       "track_total_hits": true,
       // Listing the fields here too makes sure they cannot be in `_source` twice.
-      "_source": { "excludes": meta.excludes.iter().chain(index_only).collect::<Vec<_>>() },
-      "docvalue_fields": index_only,
+      "_source": { "excludes": meta.excludes.iter().map(String::as_str).chain(fields.names()).collect::<Vec<_>>() },
+      "docvalue_fields": fields.readable,
     }),
     id: None,
     total: 0,
@@ -482,11 +515,13 @@ async fn read_batches(scroll: &mut Scroll<'_>, target: &str, batches: mpsc::Send
   let mut last_progress = started;
   let mut read = 0;
 
-  while let Some(batch) = scroll.next_batch().await? {
-    read += batch.documents;
+  while let Some(page) = scroll.next_page().await? {
+    read += page.documents;
 
-    // Writing stopping ends the copy with its own error, which is what gets reported.
-    batches.send(batch.body).await.context("writing documents stopped")?;
+    for batch in page.batches {
+      // Writing stopping ends the copy with its own error, which is what gets reported.
+      batches.send(batch).await.context("writing documents stopped")?;
+    }
 
     if last_progress.elapsed() >= PROGRESS_INTERVAL {
       last_progress = Instant::now();
@@ -513,6 +548,7 @@ async fn write_batches(provider: &ElasticsearchProvider, target: &str, options: 
 struct Scroll<'a> {
   provider: &'a ElasticsearchProvider,
   options: &'a CopyOptions,
+  derived: &'a [DerivedField],
   sources: Vec<&'a str>,
   search: serde_json::Value,
   /// Identifies the scroll to continue, once it has been opened.
@@ -523,7 +559,7 @@ struct Scroll<'a> {
 
 impl Scroll<'_> {
   /// Read the next page of documents, if there is one left.
-  async fn next_batch(&mut self) -> Result<Option<Batch>, anyhow::Error> {
+  async fn next_page(&mut self) -> Result<Option<ReadPage>, anyhow::Error> {
     // A scroll moves on as it is read, so a retried page could in theory be a lost
     // one. That shows as a document count that does not add up, which fails the build.
     let response = with_retries(self.options, "read source documents", || self.fetch_page()).await?;
@@ -542,14 +578,23 @@ impl Scroll<'_> {
       return Ok(None);
     }
 
+    let mut batches = Vec::new();
     let mut body = Vec::with_capacity(response.len());
 
     for hit in &page.hits.hits {
-      write_document(&mut body, hit)?;
+      write_document(&mut body, hit, self.derived)?;
+
+      if body.len() >= MAX_BATCH_BYTES {
+        batches.push(std::mem::take(&mut body).into());
+      }
     }
 
-    Ok(Some(Batch {
-      body: body.into(),
+    if !body.is_empty() {
+      batches.push(body.into());
+    }
+
+    Ok(Some(ReadPage {
+      batches,
       documents: page.hits.hits.len() as u64,
     }))
   }
@@ -598,21 +643,26 @@ impl Scroll<'_> {
   }
 }
 
-/// Append the bulk action for a document, merging its doc values into its source.
-fn write_document(body: &mut Vec<u8>, hit: &Hit<'_>) -> Result<(), anyhow::Error> {
+/// Append the bulk action for a document, merging its doc values and derived fields into its source.
+fn write_document(body: &mut Vec<u8>, hit: &Hit<'_>, derived: &[DerivedField]) -> Result<(), anyhow::Error> {
   let source = compact(hit.source.get())?;
-  let fields = hit.fields.map(|fields| compact(fields.get())).transpose()?;
+  let doc_values = hit.fields.map(|fields| compact(fields.get())).transpose()?;
+
+  let derived = match derived {
+    [] => None,
+    fields => Some(serde_json::to_string(
+      &derived::derive(fields, &source, doc_values.as_deref()).context("could not parse source document")?,
+    )?),
+  };
 
   let source = object_members(&source).context("source document is not an object")?;
-  let fields = fields.as_deref().and_then(object_members).unwrap_or_default();
-  let separator = if source.is_empty() || fields.is_empty() { "" } else { "," };
+  let fields = [doc_values.as_deref(), derived.as_deref()].into_iter().flatten().filter_map(object_members);
+  let members = std::iter::once(source).chain(fields).filter(|members| !members.is_empty()).collect::<Vec<_>>();
 
   body.extend_from_slice(br#"{"index":{"_id":"#);
   body.extend_from_slice(hit.id.get().as_bytes());
   body.extend_from_slice(b"}}\n{");
-  body.extend_from_slice(source.as_bytes());
-  body.extend_from_slice(separator.as_bytes());
-  body.extend_from_slice(fields.as_bytes());
+  body.extend_from_slice(members.join(",").as_bytes());
   body.extend_from_slice(b"}\n");
 
   Ok(())
@@ -756,14 +806,15 @@ async fn delete_index(provider: &ElasticsearchProvider, index: &str) {
   }
 }
 
-/// List the fields that matching relies on but that are not in `_source`, and
-/// that must therefore be copied from doc values.
+/// List the fields that matching relies on but that are not in `_source`.
 ///
 /// Excluded fields that are the target of a `copy_to` are left out: those are
 /// filled again when their source fields are written.
-fn index_only_fields(mappings: &serde_json::Value) -> Vec<String> {
+fn index_only_fields(mappings: &serde_json::Value) -> IndexOnlyFields {
+  let mut fields = IndexOnlyFields::default();
+
   let Some(excludes) = mappings.pointer("/_source/excludes").and_then(serde_json::Value::as_array) else {
-    return Vec::new();
+    return fields;
   };
 
   let properties = mappings.get("properties").unwrap_or(&serde_json::Value::Null);
@@ -771,24 +822,21 @@ fn index_only_fields(mappings: &serde_json::Value) -> Vec<String> {
 
   collect_copy_targets(properties, &mut targets);
 
-  excludes
-    .iter()
-    .filter_map(serde_json::Value::as_str)
-    .filter(|name| !targets.contains(name))
-    .filter(|name| {
-      let readable = properties.get(name).is_some_and(|field| field["type"] == "keyword" && field["doc_values"] != false);
+  for name in excludes.iter().filter_map(serde_json::Value::as_str).filter(|name| !targets.contains(name)) {
+    let keyword = properties.get(name).filter(|field| field["type"] == "keyword");
 
-      if !readable {
-        tracing::warn!(
-          field = name,
-          "field is excluded from _source and has no doc values to copy it from, it will be missing from the scoped index"
-        );
-      }
+    match (keyword, DerivedField::from_name(name)) {
+      (Some(field), _) if field["doc_values"] != false => fields.readable.push(name.to_string()),
+      (Some(_), Some(derived)) => fields.derived.push(derived),
 
-      readable
-    })
-    .map(String::from)
-    .collect()
+      _ => tracing::warn!(
+        field = name,
+        "field is excluded from _source and has no doc values to copy it from, it will be missing from the scoped index"
+      ),
+    }
+  }
+
+  fields
 }
 
 fn collect_copy_targets<'a>(properties: &'a serde_json::Value, targets: &mut HashSet<&'a str>) {
@@ -811,6 +859,7 @@ fn collect_copy_targets<'a>(properties: &'a serde_json::Value, targets: &mut Has
 /// List the inputs that differ between two scoped index builds.
 fn changed_inputs(previous: &ScopedMeta, current: &ScopedMeta) -> Vec<&'static str> {
   [
+    ("format", previous.format != current.format),
     ("sources", previous.sources != current.sources),
     ("query", previous.query != current.query),
     ("excludes", previous.excludes != current.excludes),
@@ -852,8 +901,11 @@ mod tests {
     matchers::{method, path, path_regex},
   };
 
-  use super::{CopyOptions, Hit, ScopedMeta};
-  use crate::{ElasticsearchProvider, index::elastic::config::EsOptions};
+  use super::{CopyOptions, Hit, IndexOnlyFields, ScopedMeta};
+  use crate::{
+    ElasticsearchProvider,
+    index::elastic::{config::EsOptions, derived::DerivedField},
+  };
 
   const NEW_INDEX: &str = r"^/motiva-[a-z0-9]{8}$";
   const SEARCH: &str = "/_search(/scroll)?$";
@@ -893,6 +945,7 @@ mod tests {
 
   fn meta(sources: &[&str], excludes: &[&str]) -> serde_json::Value {
     json!({
+      "format": super::SCOPED_FORMAT,
       "sources": sources,
       "query": r#"{"match_all":{}}"#,
       "excludes": excludes,
@@ -1140,6 +1193,46 @@ mod tests {
 
     assert_eq!(lines, "{\"index\":{\"_id\":\"doc-000\"}}\n{\"id\":\"doc-000\",\"name_parts\":[\"doc-000\"]}\n");
     assert_eq!(bulk.headers.get("content-type").unwrap(), "application/x-ndjson");
+  }
+
+  #[tokio::test]
+  async fn create_scoped_index_derives_fields_that_cannot_be_read() {
+    let (server, provider) = cluster(None, 1).await;
+
+    let mut index = source_index("yente-entities-default");
+    index["mappings"]["_source"]["excludes"] = json!(["name_parts", "name_part_variants", "address_tokens", "address_token_variants"]);
+
+    for field in ["name_part_variants", "address_tokens", "address_token_variants"] {
+      index["mappings"]["properties"][field] = json!({ "type": "keyword", "doc_values": false });
+    }
+
+    Mock::given(method("GET"))
+      .and(path("/yente-entities"))
+      .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "yente-entities-default": index })))
+      .with_priority(1)
+      .mount(&server)
+      .await;
+
+    let document = json!({
+      "_id": "a",
+      "_source": { "schema": "Company", "properties": { "address": ["Main Blvd. 5"] } },
+      "fields": { "name_parts": ["abc"] },
+    });
+
+    serve_source(&server, 1, vec![document]).await;
+    create_scoped_index(&provider, json!({ "match_all": {} }), &[], &[], false).await.unwrap();
+
+    let search: serde_json::Value = requests(&server, "POST", SEARCH).await[0].body_json().unwrap();
+
+    assert_eq!(search["docvalue_fields"], json!(["name_parts"]));
+
+    let bulk = String::from_utf8(requests(&server, "POST", BULK).await[0].body.clone()).unwrap();
+    let written: serde_json::Value = serde_json::from_str(bulk.lines().nth(1).unwrap()).unwrap();
+
+    assert_eq!(written["name_parts"], json!(["abc"]));
+    assert_eq!(written["name_part_variants"], json!(["ab", "abc", "ac", "bc"]));
+    assert_eq!(written["address_tokens"], json!(["5", "blvd", "main"]));
+    assert_eq!(written["address_token_variants"].as_array().unwrap().len(), 10);
   }
 
   #[tokio::test]
@@ -1730,7 +1823,7 @@ mod tests {
     let hit: Hit = serde_json::from_str(hit).unwrap();
     let mut body = Vec::new();
 
-    super::write_document(&mut body, &hit).unwrap();
+    super::write_document(&mut body, &hit, &[]).unwrap();
 
     String::from_utf8(body).unwrap()
   }
@@ -1771,17 +1864,18 @@ mod tests {
   fn write_document_rejects_sources_that_are_not_objects() {
     let hit: Hit = serde_json::from_str(r#"{"_id":"a","_source":[1]}"#).unwrap();
 
-    assert!(super::write_document(&mut Vec::new(), &hit).is_err());
+    assert!(super::write_document(&mut Vec::new(), &hit, &[]).is_err());
   }
 
   #[test]
   fn index_only_fields() {
     let mappings = json!({
-      "_source": { "excludes": ["name_parts", "name_phonetic", "disabled", "analyzed", "unmapped", "text", "nested_target"] },
+      "_source": { "excludes": ["name_parts", "name_phonetic", "disabled", "analyzed", "unmapped", "text", "nested_target", "name_part_variants"] },
       "properties": {
         "name_parts": { "type": "keyword", "copy_to": "text" },
         "name_phonetic": { "type": "keyword", "doc_values": true },
         "disabled": { "type": "keyword", "doc_values": false },
+        "name_part_variants": { "type": "keyword", "doc_values": false },
         "analyzed": { "type": "text" },
         "text": { "type": "text" },
         "nested_target": { "type": "keyword" },
@@ -1789,8 +1883,15 @@ mod tests {
       }
     });
 
-    assert_eq!(super::index_only_fields(&mappings), vec!["name_parts".to_string(), "name_phonetic".to_string()]);
-    assert!(super::index_only_fields(&json!({ "properties": {} })).is_empty());
+    assert_eq!(
+      super::index_only_fields(&mappings),
+      IndexOnlyFields {
+        readable: strings(&["name_parts", "name_phonetic"]),
+        derived: vec![DerivedField::NamePartVariants],
+      }
+    );
+
+    assert_eq!(super::index_only_fields(&json!({ "properties": {} })), IndexOnlyFields::default());
   }
 
   #[test]
@@ -1838,7 +1939,9 @@ mod tests {
       }
     });
 
+    // Indices built before the format was recorded must still parse, to be reported as changed.
     let expected = ScopedMeta {
+      format: 0,
       sources: vec!["yente-entities-a".into(), "yente-entities-b".into()],
       query: r#"{"term":{"topics":"sanction"}}"#.into(),
       excludes: vec!["properties.sourceUrl".into()],
@@ -1885,6 +1988,7 @@ mod tests {
   #[test]
   fn changed_inputs() {
     let meta = || ScopedMeta {
+      format: 1,
       sources: vec!["yente-entities-default".into()],
       query: r#"{"match_all":{}}"#.into(),
       excludes: vec!["properties.notes".into()],
@@ -1900,5 +2004,6 @@ mod tests {
     };
 
     assert_eq!(super::changed_inputs(&meta(), &current), vec!["sources", "excludes"]);
+    assert_eq!(super::changed_inputs(&ScopedMeta { format: 0, ..meta() }, &meta()), vec!["format"]);
   }
 }

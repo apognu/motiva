@@ -5,7 +5,7 @@ HTTP 200
 
 [Asserts]
 jsonpath "$.motiva" isString
-jsonpath "$.index" isString
+jsonpath "$.index" matches "{{indexVersion}}"
 
 # Algorithms listing
 

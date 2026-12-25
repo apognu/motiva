@@ -1,6 +1,8 @@
 pub(crate) mod builder;
 pub(crate) mod config;
+mod derived;
 pub(crate) mod queries;
+mod queries_v5_6;
 pub(crate) mod scoped;
 
 use std::{
