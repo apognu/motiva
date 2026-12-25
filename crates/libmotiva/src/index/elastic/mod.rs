@@ -1,6 +1,8 @@
 pub(crate) mod builder;
 pub(crate) mod config;
+mod derived;
 pub(crate) mod queries;
+mod queries_v5_6;
 pub(crate) mod scoped;
 
 use std::{
@@ -29,7 +31,14 @@ const SCOPED_INDEX_SUFFIX: &str = "motiva-scoped-entities";
 pub(crate) struct IndexState {
   pub(crate) ready: bool,
   pub(crate) index_version: IndexVersion,
-  pub(crate) scoped_index: Option<String>,
+  pub(crate) scoped_index: Option<ScopedIndex>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ScopedIndex {
+  pub(crate) name: String,
+  /// Differs from the main index's when that one was upgraded since the scoped index was built.
+  pub(crate) version: IndexVersion,
 }
 
 /// Main index provider using Elasticsearch
@@ -46,14 +55,16 @@ pub struct ElasticsearchProvider {
 impl ElasticsearchProvider {
   #[inline]
   pub fn index_name(&self, kind: IndexType) -> Cow<'_, str> {
-    let scoped_index = match kind {
-      IndexType::Main => None,
-      IndexType::Scoped => self.state.read().unwrap_or_else(PoisonError::into_inner).scoped_index.clone(),
-    };
+    self.resolve_index(kind).0
+  }
 
-    match scoped_index {
-      Some(scoped_index) => Cow::Owned(scoped_index),
-      None => Cow::Borrowed(&self.main_index),
+  /// Name of the index to search, along with the version its queries must be built for.
+  pub(crate) fn resolve_index(&self, kind: IndexType) -> (Cow<'_, str>, IndexVersion) {
+    let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
+
+    match (kind, &state.scoped_index) {
+      (IndexType::Scoped, Some(scoped)) => (Cow::Owned(scoped.name.clone()), scoped.version),
+      _ => (Cow::Borrowed(&self.main_index), state.index_version),
     }
   }
 
@@ -225,7 +236,7 @@ mod tests {
   fn build_index_name() {
     use std::sync::{Arc, RwLock};
 
-    use crate::index::elastic::IndexState;
+    use crate::index::elastic::{IndexState, ScopedIndex};
 
     let p = ElasticsearchProvider {
       es: OpenSearch::default(),
@@ -233,7 +244,7 @@ mod tests {
       main_index: "myprefix-entities".to_string(),
       state: Arc::new(RwLock::new(IndexState {
         ready: true,
-        index_version: IndexVersion::V5,
+        index_version: IndexVersion::V5_6,
         scoped_index: None,
       })),
       #[cfg(feature = "aws")]
@@ -243,10 +254,16 @@ mod tests {
     assert_eq!(p.index_name(IndexType::Main), "myprefix-entities");
     assert_eq!(p.index_name(IndexType::Scoped), "myprefix-entities");
 
-    p.state.write().unwrap().scoped_index = Some("myprefix-motiva-scoped-entities".to_string());
+    p.state.write().unwrap().scoped_index = Some(ScopedIndex {
+      name: "myprefix-motiva-scoped-entities".to_string(),
+      version: IndexVersion::V5,
+    });
 
     assert_eq!(p.index_name(IndexType::Main), "myprefix-entities");
     assert_eq!(p.index_name(IndexType::Scoped), "myprefix-motiva-scoped-entities");
+
+    assert_eq!(p.resolve_index(IndexType::Main).1, IndexVersion::V5_6);
+    assert_eq!(p.resolve_index(IndexType::Scoped).1, IndexVersion::V5);
   }
 
   #[test]

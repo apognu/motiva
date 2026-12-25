@@ -36,6 +36,7 @@ opensearch = { version = "3.0.0", default-features = false, features = [
   "rustls-tls",
 ] }
 opentelemetry = { version = "0.33.0", features = ["trace"] }
+phonenumber = "0.3.10"
 rand = "0.10.3"
 rayon = "1.10"
 regex = "1.11.1"

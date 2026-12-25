@@ -141,6 +141,9 @@ pub struct SearchEntity {
   pub(crate) name_parts_flat: HashSet<String>,
   #[serde(skip)]
   pub(crate) name_parts: Vec<Vec<String>>,
+  /// Aliases that were built from name parts, as opposed to those given in the request.
+  #[serde(skip)]
+  pub(crate) combined_names: HashSet<String>,
 }
 
 impl SearchEntity {
@@ -163,6 +166,10 @@ impl SearchEntity {
             Country::from_str(&normalized).ok().map(|c| c.alpha2.to_lowercase())
           })
           .collect();
+      }
+
+      if p._type == "phone" {
+        *values = values.iter().filter_map(|value| international_phone(value)).collect();
       }
     }
   }
@@ -205,6 +212,9 @@ impl SearchEntity {
     };
 
     if !aliases.is_empty() {
+      let given = self.prop_group("name", PropertyFilter::Matchable).iter().cloned().collect::<HashSet<_>>();
+
+      self.combined_names.extend(aliases.iter().filter(|name| !given.contains(*name)).cloned());
       self.properties.entry("alias".into()).or_default().extend(aliases);
     }
   }
@@ -319,12 +329,21 @@ impl SearchEntity {
       params: None,
       clean_names: Default::default(),
       name_parts: Default::default(),
+      combined_names: Default::default(),
       name_parts_flat: Default::default(),
     };
 
     entity.precompute();
     entity
   }
+}
+
+/// Formats a phone number the way they are indexed, or returns `None` if it is not a valid
+/// international number.
+fn international_phone(value: &str) -> Option<String> {
+  let number = phonenumber::parse(None, value).ok()?;
+
+  number.is_valid().then(|| number.format().mode(phonenumber::Mode::E164).to_string())
 }
 
 /// An Entity returned from the index
@@ -653,6 +672,15 @@ mod tests {
       HashSet::from_iter(se.properties.get("citizenship").unwrap().iter().cloned()),
       HashSet::from_iter(["ru", "fr", "gb"].into_iter().map(str::to_string)),
     );
+  }
+
+  #[test]
+  fn precompute_phones() {
+    let se = SearchEntity::builder("Person")
+      .properties(&[("phone", &["+44 20 7946 0958", "+33 (0)1 42 68 53 00", "+442079460958", "020 7946 0958", "+1 23", "unknown"])])
+      .build();
+
+    assert_eq!(se.props(&["phone"]).as_ref(), &["+442079460958", "+33142685300", "+442079460958"]);
   }
 
   #[test]

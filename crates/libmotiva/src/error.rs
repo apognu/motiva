@@ -12,6 +12,8 @@ pub enum MotivaError {
   ResourceNotFound,
   #[error("invalid schema: {0}")]
   InvalidSchema(String),
+  #[error("query too complex: {0}")]
+  QueryTooComplex(String),
   #[error(transparent)]
   IndexError(#[from] opensearch::Error),
   #[error(transparent)]

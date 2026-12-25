@@ -542,16 +542,10 @@ mod tests {
       .await;
 
     Mock::given(method("GET"))
-      .and(path("/yente-entities/_mapping"))
-      .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-          "yente-entities": { "mappings": { "_source": { "excludes": ["name_keys"] } } }
-      })))
-      .mount(&server)
-      .await;
-
-    Mock::given(method("GET"))
       .and(path("/_alias/yente-entities"))
-      .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+      .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+          "yente-entities-dataset1-014004011-20240101000000-abc": { "aliases": { "yente-entities": {} } }
+      })))
       .mount(&server)
       .await;
 
