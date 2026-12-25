@@ -49,10 +49,28 @@ impl IntoIterator for MatchResults {
   }
 }
 
+/// duckdb (pulled by nomenklatura) frees its default connection when a module capsule is dropped,
+/// which normally happens during interpreter finalization. Since pyo3 never finalizes, the
+/// connection would be destroyed by C++ static destructors at exit, without the GIL, and segfault.
+/// Dropping the capsule while attached frees it safely.
+fn drop_duckdb_default_connection(py: Python) -> PyResult<()> {
+  for name in ["duckdb", "_duckdb"] {
+    let module = py.import(name)?;
+
+    if module.hasattr("_clean_default_connection")? {
+      module.delattr("_clean_default_connection")?;
+    }
+  }
+
+  Ok(())
+}
+
 pub(crate) fn nomenklatura_score(matcher: Algorithm, query: &SearchEntity, hits: Vec<Entity>) -> anyhow::Result<MatchResults> {
   let result = Python::attach::<_, PyResult<MatchResults>>(|py| {
     let ftm = py.import("followthemoney.proxy")?;
     let matching = py.import("nomenklatura.matching")?;
+
+    drop_duckdb_default_connection(py)?;
 
     let query = {
       let data = vec![("properties", query.properties.clone())].into_py_dict(py)?;
@@ -98,6 +116,8 @@ pub(crate) fn nomenklatura_comparer(path: &str, function: &str, query: &SearchEn
     let inspect = py.import("inspect")?.getattr("signature")?;
     let matcher = py.import(format!("nomenklatura.matching.{path}"))?.getattr(function)?;
 
+    drop_duckdb_default_connection(py)?;
+
     let score: f64 = match inspect.call1((matcher.clone(),))?.getattr("parameters")?.len()? {
       2 => matcher.call1((&query, entity))?.extract()?,
       3 => {
@@ -118,6 +138,9 @@ pub(crate) fn nomenklatura_comparer(path: &str, function: &str, query: &SearchEn
 pub(crate) fn nomenklatura_str_list(path: &str, function: &str, query: &[&str], entity: &[&str]) -> anyhow::Result<f64> {
   let result = Python::attach::<_, PyResult<f64>>(|py| {
     let matcher = py.import(format!("nomenklatura.matching.{path}"))?.getattr(function)?;
+
+    drop_duckdb_default_connection(py)?;
+
     let score = matcher.call1((query, entity))?.extract()?;
 
     Ok(score)

@@ -696,6 +696,7 @@ mod tests {
           "Document".to_string(),
           "UserAccount".to_string(),
           "Email".to_string(),
+          "Territory".to_string(),
           "Package".to_string(),
           "Audio".to_string(),
           "Person".to_string(),
