@@ -33,6 +33,30 @@ impl<T> Needles<T> {
         payload: &self.payloads[candidate.pattern().as_usize()],
       })
   }
+
+  /// Finds the leftmost-longest, non-overlapping phrases delimited by word boundaries.
+  ///
+  /// Overlapping candidates are needed because the longest match at a position might fail the
+  /// boundary check while a shorter one passes.
+  pub(crate) fn find(&self, text: &str) -> Vec<Match<'_, T>> {
+    let mut candidates = self.find_overlapping(text).collect::<Vec<_>>();
+
+    candidates.sort_by(|lhs, rhs| lhs.start.cmp(&rhs.start).then(rhs.end.cmp(&lhs.end)));
+
+    let mut last_end = 0;
+
+    candidates.retain(|candidate| {
+      let kept = candidate.start >= last_end;
+
+      if kept {
+        last_end = candidate.end;
+      }
+
+      kept
+    });
+
+    candidates
+  }
 }
 
 fn is_word_boundary(text: &str, start: usize, end: usize) -> bool {
@@ -47,6 +71,15 @@ mod tests {
 
   fn needles() -> Needles<u32> {
     Needles::new([("public limited".to_string(), 1), ("public limited co.".to_string(), 2), ("limited".to_string(), 3), (String::new(), 4)])
+  }
+
+  #[test]
+  fn find() {
+    let find = |text: &str| needles().find(text).iter().map(|m| *m.payload).collect::<Vec<_>>();
+
+    assert_eq!(find("a public limited co."), vec![2]);
+    assert_eq!(find("public limited co.foo"), vec![1]);
+    assert_eq!(find("unlimited"), Vec::<u32>::new());
   }
 
   #[test]

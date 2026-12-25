@@ -206,7 +206,7 @@ The documents copied into the scoped index are selected with an Elasticsearch qu
 
 Some entity properties are not needed for matching and are dropped from the copied documents to keep the scoped index small. By default, those are `notes` and `sourceUrl`. `SCOPED_INDEX_EXCLUDES` can be set to a comma-separated list of property names to replace them (e.g. `notes,summary,sourceUrl`).
 
-Only properties can be excluded, since the other fields of a document are needed for matching, so names are always looked up under `properties` (`notes` excludes `properties.notes`). Keep in mind that some properties, such as names or birth dates, are also used for scoring, and should not be excluded.
+Only properties can be excluded, since the other fields of a document are needed for matching, so names are always looked up under `properties` (`notes` excludes `properties.notes`). Keep in mind that some properties, such as names or birth dates, are also used for scoring, and should not be excluded. Excluding a property also prevents entities from being retrieved by it.
 
 #### Skipping source indices
 
@@ -218,7 +218,7 @@ This is different from filtering in `SCOPED_INDEX_QUERY`: skipped indices are no
 
 The scoped index is not kept automatically in sync with the full index, you would need to run `motiva create-scoped-index` again when you need to update it. We suggest running it after your regular indexing operations.
 
-The scoped index records what it was built from in its mapping's `_meta.motiva`: the names of the source indices behind the main alias, the query, the excluded fields and the skip patterns. When `motiva create-scoped-index` runs, it compares those with the current values and does nothing if they are identical:
+The scoped index records what it was built from in its mapping's `_meta.motiva`: the names of the source indices behind the main alias, the query, the excluded fields, the skip patterns and the revision of the format motiva copies documents in. When `motiva create-scoped-index` runs, it compares those with the current values and does nothing if they are identical:
 
 ```bash
 $ motiva create-scoped-index
@@ -226,7 +226,7 @@ $ motiva create-scoped-index
 2026-10-23T09:30:41.577380Z  INFO libmotiva::index::elastic::scoped: scoped index is up to date, skipping index="motiva-9xtyeclx"
 ```
 
-Since yente creates a new index whenever its data is updated, the scoped index is recreated when any index behind the alias is added, replaced or removed, or when any of the settings above change. Scoped indices created by older versions of motiva do not carry this information and are recreated on the first run.
+Since yente creates a new index whenever its data is updated, the scoped index is recreated when any index behind the alias is added, replaced or removed, when any of the settings above change, or when a new version of motiva copies documents differently. Scoped indices created by older versions of motiva do not carry all of this information and are recreated on the first run.
 
 Set `SCOPED_INDEX_FORCE=1` to recreate the scoped index regardless.
 

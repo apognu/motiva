@@ -187,9 +187,9 @@ mod tests {
       .await;
 
     Mock::given(method("GET"))
-      .and(path("/yente-entities/_mapping"))
+      .and(path("/_alias/yente-entities"))
       .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-          "yente-entities": { "mappings": { "_source": { "excludes": ["name_keys"] } } }
+          "yente-entities-default-014004011-20240101000000-abc": { "aliases": { "yente-entities": {} } }
       })))
       .mount(&server)
       .await;
@@ -391,9 +391,9 @@ mod tests {
         .await;
 
       Mock::given(method("GET"))
-        .and(path("/yente-entities/_mapping"))
+        .and(path("/_alias/yente-entities"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "yente-entities": { "mappings": { "_source": { "excludes": ["name_keys"] } } }
+            "yente-entities-default-014004011-20240101000000-abc": { "aliases": { "yente-entities": {} } }
         })))
         .mount(&server)
         .await;
@@ -413,7 +413,7 @@ mod tests {
         .await
         .unwrap()
         .into_iter()
-        .find(|request| request.url.path() == "/yente-entities/_mapping")
+        .find(|request| request.url.path() == "/_alias/yente-entities")
         .expect("no request reached the mock server, signing failed");
 
       (server.uri(), request)

@@ -22,6 +22,8 @@ pub(crate) fn init() {
   let _ = *crate::matching::replacers::company_types::ORG_TYPES;
   let _ = *crate::matching::replacers::addresses::ADDRESS_FORMS;
   let _ = *crate::matching::replacers::ordinals::ORDINALS;
+  let _ = *crate::matching::names::org_types::SHORT_FORMS;
+  let _ = *crate::matching::names::prefixes::PREFIXES;
 
   let _ = *crate::symbols::tagger::ORG_TAGGER;
   let _ = *crate::symbols::tagger::PERSON_TAGGER;
