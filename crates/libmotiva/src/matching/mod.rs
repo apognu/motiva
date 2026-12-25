@@ -22,6 +22,7 @@ use crate::{
   scoring::ScoringOptions,
 };
 
+pub(crate) mod addresses;
 pub(crate) mod comparers;
 pub(crate) mod extractors;
 pub(crate) mod latinize;

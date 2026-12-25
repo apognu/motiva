@@ -6,6 +6,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::{
   HasProperties, MotivaError,
   matching::{
+    addresses,
     extractors::{VARIANT_LENGTHS, deletion_variants},
     names::{self, NameKind},
     text::casefold,
@@ -19,6 +20,7 @@ const VARIANTS_BOOST: f64 = 6.0;
 const SYMBOL_BOOST: f64 = 0.9;
 const JOINED_BOOST: f64 = 1.0;
 const WEAK_ALIAS_BOOST: f64 = 0.9;
+const ADDRESS_BOOST: f64 = 1.0;
 
 const MAX_VARIANT_PARTS: usize = 16;
 const MAX_SYMBOL_PARTS: usize = 24;
@@ -40,14 +42,6 @@ pub(super) fn build_shoulds(entity: &SearchEntity) -> Result<Vec<Value>, MotivaE
       continue;
     }
 
-    if prop._type == "address" {
-      for value in values {
-        should.push(json!({ "match": { "addresses": value } }));
-      }
-
-      continue;
-    }
-
     let Some((group, boost)) = type_group(&prop._type) else {
       continue;
     };
@@ -57,7 +51,37 @@ pub(super) fn build_shoulds(entity: &SearchEntity) -> Result<Vec<Value>, MotivaE
     }
   }
 
+  should.extend(address_query(&entity.prop_group("address", PropertyFilter::Matchable)));
+
   Ok(should)
+}
+
+/// Retrieves candidates sharing fingerprint tokens, each address weighing the same regardless of
+/// its length, with typo-tolerant variants for word tokens only.
+fn address_query(addresses: &[String]) -> Vec<Value> {
+  let token_sets = addresses
+    .iter()
+    .filter_map(|address| addresses::fingerprint(address))
+    .map(|fingerprint| fingerprint.split_whitespace().map(str::to_string).collect::<BTreeSet<_>>())
+    .collect::<BTreeSet<_>>();
+
+  let mut should = Vec::new();
+
+  for tokens in token_sets {
+    let boost = ADDRESS_BOOST / tokens.len() as f64;
+
+    for token in &tokens {
+      let exact = term("address_tokens", token, boost);
+
+      if addresses::is_exact_token(token) {
+        should.push(exact);
+      } else {
+        should.push(json!({ "dis_max": { "queries": [exact, terms("address_token_variants", deletion_variants(token), boost)] } }));
+      }
+    }
+  }
+
+  should
 }
 
 fn type_group(type_: &str) -> Option<(&'static str, f64)> {
@@ -221,6 +245,25 @@ mod tests {
     assert!(should.contains(&json!({ "term": { "dates": { "value": "1952-10-07", "boost": 1.0 } } })));
     assert!(should.contains(&json!({ "term": { "countries": { "value": "ru", "boost": 1.5 } } })));
     assert!(should.contains(&json!({ "term": { "identifiers": { "value": "1234", "boost": 8.0 } } })));
+  }
+
+  #[test]
+  fn address_shoulds() {
+    let entity = SearchEntity::builder("Address")
+      .properties(&[("full", &["Main Boulevard 5, Damascus, Syria", "Main Blvd. 5, Damascus, Syria"])])
+      .build();
+    let should = super::build_shoulds(&entity).unwrap();
+
+    let addresses = should.iter().filter(|clause| clause.to_string().contains("address_tokens")).collect::<Vec<_>>();
+
+    assert_eq!(addresses.len(), 5);
+    assert!(should.contains(&json!({ "term": { "address_tokens": { "value": "5", "boost": 0.2 } } })));
+    assert!(should.contains(&json!({ "term": { "address_tokens": { "value": "sy", "boost": 0.2 } } })));
+
+    assert_json_include!(
+      actual: addresses.iter().find(|clause| clause.to_string().contains("\"damascus\"")).unwrap(),
+      expected: json!({ "dis_max": { "queries": [{ "term": { "address_tokens": { "value": "damascus", "boost": 0.2 } } }, { "terms": { "boost": 0.2 } }] } })
+    );
   }
 
   #[test]

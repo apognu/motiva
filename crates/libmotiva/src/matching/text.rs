@@ -5,6 +5,9 @@ use icu_properties::{
 
 const SKIP_CHARS: &[char] = &['\'', '\u{2018}', '\u{2019}', '\u{02BC}', '\u{02B9}', '`', '\u{00B4}'];
 const KEEP_CHARS: &[char] = &['\u{30FC}', '\u{FF70}', '\u{3005}'];
+const ADDRESS_KEEP_CHARS: &[char] = &['&', '\u{2116}'];
+
+const DENSE_SCRIPTS: &[Script] = &[Script::Han, Script::Hiragana, Script::Katakana, Script::Hangul];
 
 const DECIMAL_ZEROES: &[u32] = &[
   0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6, 0x0D66, 0x0DE6, 0x0E50, 0x0ED0, 0x0F20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90,
@@ -37,10 +40,18 @@ pub(crate) fn casefold(text: &str) -> String {
 
 /// Splits a casefolded name into tokens, removing full stops so that abbreviations hold together.
 pub(crate) fn tokenize_name(text: &str) -> Vec<String> {
-  tokenize(&text.replace('.', ""))
+  tokenize(&text.replace('.', ""), &[])
 }
 
-fn tokenize(text: &str) -> Vec<String> {
+/// Splits a casefolded address into tokens.
+///
+/// Full stops separate tokens so abbreviations release their glued number ("д.39" → "д 39"),
+/// while "&" and "№" are kept because they are keyword forms.
+pub(crate) fn tokenize_address(text: &str) -> Vec<String> {
+  tokenize(&text.replace('.', " "), ADDRESS_KEEP_CHARS)
+}
+
+fn tokenize(text: &str, keep: &[char]) -> Vec<String> {
   use GeneralCategory::*;
 
   let categories = CodePointMapData::<GeneralCategory>::new();
@@ -51,7 +62,7 @@ fn tokenize(text: &str) -> Vec<String> {
       continue;
     }
 
-    if KEEP_CHARS.contains(&ch) {
+    if KEEP_CHARS.contains(&ch) || keep.contains(&ch) {
       buffer.push(ch);
       continue;
     }
@@ -84,6 +95,10 @@ pub(super) fn scripts(text: &str) -> impl Iterator<Item = Script> + '_ {
     .filter(|script| !matches!(*script, Script::Common | Script::Inherited | Script::Unknown))
 }
 
+pub(crate) fn is_dense_script(text: &str) -> bool {
+  scripts(text).any(|script| DENSE_SCRIPTS.contains(&script))
+}
+
 pub(crate) fn string_number(text: &str) -> Option<f64> {
   if text.is_empty() {
     return None;
@@ -106,11 +121,22 @@ pub(crate) fn string_number(text: &str) -> Option<f64> {
   value.is_finite().then_some(value)
 }
 
+/// Replaces every single-digit numeral, in any script, with its ASCII digit.
+pub(crate) fn fold_digits(text: &str) -> String {
+  text
+    .chars()
+    .map(|ch| match numeric_value(ch) {
+      Some(value) if is_digit_value(value) => char::from_digit(value as u32, 10).unwrap_or(ch),
+      _ => ch,
+    })
+    .collect()
+}
+
 fn is_digit_value(value: f64) -> bool {
   value.fract() == 0.0 && (0.0..10.0).contains(&value)
 }
 
-fn numeric_value(ch: char) -> Option<f64> {
+pub(crate) fn numeric_value(ch: char) -> Option<f64> {
   if let Some(digit) = ch.to_digit(10) {
     return Some(digit as f64);
   }
@@ -199,11 +225,38 @@ mod tests {
   }
 
   #[test]
+  fn tokenize_address() {
+    let tokenize = |address: &str| super::tokenize_address(address).join(" ");
+
+    assert_eq!(tokenize(""), "");
+    assert_eq!(tokenize("  ,,, --- "), "");
+    assert_eq!(tokenize("2221 30th ave s, fargo"), "2221 30th ave s fargo");
+    assert_eq!(tokenize("17/1"), "17 1");
+    assert_eq!(tokenize("58103-5872"), "58103 5872");
+    assert_eq!(tokenize("p.o. box 7155"), "p o box 7155");
+    assert_eq!(tokenize("д.39 к.1"), "д 39 к 1");
+    assert_eq!(tokenize("sw1a 2aa"), "sw1a 2aa");
+    assert_eq!(tokenize("пр. № 17, 5th & main"), "пр № 17 5th & main");
+    assert_eq!(tokenize("o'connell street"), "oconnell street");
+  }
+
+  #[test]
+  fn is_dense_script() {
+    assert!(super::is_dense_script("北京市"));
+    assert!(super::is_dense_script("서울"));
+    assert!(!super::is_dense_script("berlin"));
+    assert!(!super::is_dense_script("100022"));
+  }
+
+  #[test]
   fn numbers() {
     assert_eq!(super::string_number("17"), Some(17.0));
     assert_eq!(super::string_number("١٧"), Some(17.0));
     assert_eq!(super::string_number("Ⅻ"), Some(12.0));
     assert_eq!(super::string_number("17a"), None);
     assert_eq!(super::string_number(""), None);
+
+    assert_eq!(super::fold_digits("١٧"), "17");
+    assert_eq!(super::fold_digits("１２a"), "12a");
   }
 }

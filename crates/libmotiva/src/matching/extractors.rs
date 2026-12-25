@@ -131,26 +131,6 @@ where
 }
 
 #[inline(always)]
-pub(crate) fn clean_address_parts<'s, I, S>(names: I) -> impl Iterator<Item = String> + Clone
-where
-  S: Borrow<str> + 's,
-  I: Iterator<Item = &'s S> + Clone + 's,
-{
-  names
-    .map(|s| {
-      latinize(s.borrow())
-        .to_lowercase()
-        .chars()
-        .map(|c| match c {
-          c if c.is_alphanumeric() || c.is_whitespace() => c,
-          _ => ' ',
-        })
-        .collect::<String>()
-    })
-    .unique()
-}
-
-#[inline(always)]
 pub(crate) fn tokenize_clean_names<'s, I, S>(names: I) -> impl Iterator<Item = String>
 where
   S: Borrow<str> + 's,

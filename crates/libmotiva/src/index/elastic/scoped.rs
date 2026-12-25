@@ -650,7 +650,9 @@ fn write_document(body: &mut Vec<u8>, hit: &Hit<'_>, derived: &[DerivedField]) -
 
   let derived = match derived {
     [] => None,
-    fields => Some(serde_json::to_string(&derived::derive(fields, doc_values.as_deref()).context("could not parse source document")?)?),
+    fields => Some(serde_json::to_string(
+      &derived::derive(fields, &source, doc_values.as_deref()).context("could not parse source document")?,
+    )?),
   };
 
   let source = object_members(&source).context("source document is not an object")?;
@@ -1198,9 +1200,11 @@ mod tests {
     let (server, provider) = cluster(None, 1).await;
 
     let mut index = source_index("yente-entities-default");
-    index["mappings"]["_source"]["excludes"] = json!(["name_parts", "name_part_variants"]);
+    index["mappings"]["_source"]["excludes"] = json!(["name_parts", "name_part_variants", "address_tokens", "address_token_variants"]);
 
-    index["mappings"]["properties"]["name_part_variants"] = json!({ "type": "keyword", "doc_values": false });
+    for field in ["name_part_variants", "address_tokens", "address_token_variants"] {
+      index["mappings"]["properties"][field] = json!({ "type": "keyword", "doc_values": false });
+    }
 
     Mock::given(method("GET"))
       .and(path("/yente-entities"))
@@ -1211,7 +1215,7 @@ mod tests {
 
     let document = json!({
       "_id": "a",
-      "_source": { "schema": "Company", "properties": {} },
+      "_source": { "schema": "Company", "properties": { "address": ["Main Blvd. 5"] } },
       "fields": { "name_parts": ["abc"] },
     });
 
@@ -1227,6 +1231,8 @@ mod tests {
 
     assert_eq!(written["name_parts"], json!(["abc"]));
     assert_eq!(written["name_part_variants"], json!(["ab", "abc", "ac", "bc"]));
+    assert_eq!(written["address_tokens"], json!(["5", "blvd", "main"]));
+    assert_eq!(written["address_token_variants"].as_array().unwrap().len(), 10);
   }
 
   #[tokio::test]
