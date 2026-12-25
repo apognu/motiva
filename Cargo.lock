@@ -2977,6 +2977,7 @@ dependencies = [
  "float-cmp",
  "futures",
  "glob",
+ "icu_properties",
  "itertools 0.15.0",
  "jiff 1.0.3",
  "lei",

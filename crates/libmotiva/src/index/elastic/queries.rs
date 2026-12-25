@@ -26,7 +26,10 @@ use crate::{
   model::{Entity, ResolveSchemaLevel, SearchEntity},
   prelude::ElasticsearchProvider,
   schemas::SCHEMAS,
-  symbols::tagger::{ORG_TAGGER, PERSON_TAGGER},
+  symbols::{
+    Symbol, SymbolCategory,
+    tagger::{ORG_TAGGER, PERSON_TAGGER},
+  },
 };
 
 impl IndexProvider for ElasticsearchProvider {
@@ -490,6 +493,20 @@ fn build_arbitrary_terms(lhs: &SearchEntity, filters: &mut Vec<serde_json::Value
   }
 }
 
+/// Names are identified by their Wikidata ID since yente 5.4, which lost its "Q" before that,
+/// while both formats have the same index version.
+fn symbol_keys(symbol: &Symbol) -> Vec<String> {
+  let mut keys = vec![symbol.to_string()];
+
+  if symbol.category == SymbolCategory::Name
+    && let Some(number) = symbol.id.strip_prefix('Q')
+  {
+    keys.push(format!("{}:{number}", symbol.category));
+  }
+
+  keys
+}
+
 fn build_shoulds(index_version: IndexVersion, entity: &SearchEntity, sample: usize) -> anyhow::Result<Vec<serde_json::Value>> {
   let mut should = Vec::<serde_json::Value>::new();
 
@@ -524,8 +541,8 @@ fn build_shoulds(index_version: IndexVersion, entity: &SearchEntity, sample: usi
   if index_version == IndexVersion::V5 {
     for name in &names {
       let symbols = match entity.schema.as_str() {
-        "Person" => PERSON_TAGGER.tag(name),
-        "LegalEntity" | "Organization" | "Company" | "PublicBody" => ORG_TAGGER.tag(name),
+        "Person" => PERSON_TAGGER.tag_name(name),
+        "LegalEntity" | "Organization" | "Company" | "PublicBody" => ORG_TAGGER.tag_name(name),
         _ => vec![(name.to_string(), None)],
       };
 
@@ -558,16 +575,9 @@ fn build_shoulds(index_version: IndexVersion, entity: &SearchEntity, sample: usi
             continue;
           };
 
-          let key = format!("{}:{}", symbol.category, symbol.id);
-
-          dis_max.push(json!({
-              "term": {
-                  "name_symbols": {
-                      "value": key,
-                      "boost": boost * 0.7,
-                  }
-              }
-          }))
+          for key in symbol_keys(symbol) {
+            add_term(&mut dis_max, "name_symbols", &key, boost * 0.7);
+          }
         }
 
         if dis_max.is_empty() {
@@ -831,6 +841,7 @@ mod tests {
                 "tie_breaker": 0.2,
                 "queries": [
                     { "term": { "name_parts": { "boost": 1.0, "value": "juki" } } },
+                    { "term": { "name_symbols": { "boost": 0.7, "value": "NAME:Q10000058" } } },
                     { "term": { "name_symbols": { "boost": 0.7, "value": "NAME:10000058" } } },
                 ]
             }
@@ -845,6 +856,7 @@ mod tests {
                 "queries": [
                     { "term": { "name_parts": { "boost": 1.0, "value": "pustyncev" } } },
                     { "term": { "name_phonetic": { "boost": 0.5, "value": "PSTNSF" } } },
+                    { "term": { "name_symbols": { "boost": 0.7, "value": "NAME:Q10001488" } } },
                     { "term": { "name_symbols": { "boost": 0.7, "value": "NAME:10001488" } } },
                 ]
             }

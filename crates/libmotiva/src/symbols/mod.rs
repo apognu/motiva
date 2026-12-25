@@ -7,6 +7,7 @@ pub enum SymbolCategory {
   OrgClass,
   Numeric,
   Location,
+  Domain,
   Symbol,
 }
 
@@ -18,6 +19,7 @@ impl std::fmt::Display for SymbolCategory {
       SymbolCategory::OrgClass => "ORGCLS",
       SymbolCategory::Numeric => "NUM",
       SymbolCategory::Location => "LOC",
+      SymbolCategory::Domain => "DOMAIN",
       SymbolCategory::Symbol => "SYMBOL",
     })
   }
@@ -28,7 +30,7 @@ impl SymbolCategory {
     match self {
       SymbolCategory::Numeric => Some(1.4),
       SymbolCategory::Location => Some(1.1),
-      SymbolCategory::OrgClass => Some(0.7),
+      SymbolCategory::OrgClass | SymbolCategory::Domain => Some(0.7),
       SymbolCategory::Symbol => Some(0.8),
       _ => None,
     }
@@ -44,5 +46,12 @@ pub struct Symbol {
 impl Symbol {
   pub fn new(category: SymbolCategory, id: impl Into<String>) -> Self {
     Symbol { category, id: id.into() }
+  }
+}
+
+/// Key under which symbols are indexed by yente.
+impl std::fmt::Display for Symbol {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "{}:{}", self.category, self.id)
   }
 }
