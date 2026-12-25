@@ -250,3 +250,69 @@ jsonpath "$.responses.test.status" == 200
 jsonpath "$.responses.test.results[?(@.id == 'NK-3NKxS96tyPZgxZpeHJ4wJA')].caption" contains "Vladimir Aleksandrovich GORLOV"
 jsonpath "$.responses.test.results[?(@.id == 'NK-3NKxS96tyPZgxZpeHJ4wJA')].score" == 0.688
 jsonpath "$.responses.test.results[?(@.id == 'NK-3NKxS96tyPZgxZpeHJ4wJA')].features.identifier_mismatch" == 1.0
+
+# Match Cyrillic name
+
+POST http://{{baseUrl}}/match/eu_fsf?threshold=0.0&cutoff=0.0
+{
+    "queries": {
+        "test": {
+            "schema": "Person",
+            "properties": {
+                "name": [
+                    "Роман Михайлович Водянов"
+                ]
+            }
+        }
+    }
+}
+
+HTTP 200
+
+[Asserts]
+jsonpath "$.responses.test.status" == 200
+jsonpath "$.responses.test.results[*].id" contains "Q108685083"
+
+# Match misspelled name
+
+POST http://{{baseUrl}}/match/eu_fsf?threshold=0.0&cutoff=0.0
+{
+    "queries": {
+        "test": {
+            "schema": "Person",
+            "properties": {
+                "name": [
+                    "Vladimr Vladimirovch Puttin"
+                ]
+            }
+        }
+    }
+}
+
+HTTP 200
+
+[Asserts]
+jsonpath "$.responses.test.status" == 200
+jsonpath "$.responses.test.results[?(@.id == 'Q7747')].caption" contains "Vladimir Vladimirovich PUTIN"
+
+# Match address
+
+POST http://{{baseUrl}}/match/eu_fsf?threshold=0.0&cutoff=0.0
+{
+    "queries": {
+        "test": {
+            "schema": "Organization",
+            "properties": {
+                "address": [
+                    "Maltseva street 54, 160009 Vologda, Russia"
+                ]
+            }
+        }
+    }
+}
+
+HTTP 200
+
+[Asserts]
+jsonpath "$.responses.test.status" == 200
+jsonpath "$.responses.test.results[*].id" contains "NK-2CUomiD2azL8hqw8gituB4"

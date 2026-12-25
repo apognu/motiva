@@ -86,7 +86,7 @@ dependencies:
         repo_id: 288485773
     'dtolnay/rust-toolchain@1.100.0':
         ref: '1.100.0'
-        commit: 'sha1-d5e4d57b030548f435d0befec15ff413a2c60eff'
+        commit: 'sha1-fb72c7dba8678c49f2203198a77b99871dcab9f6'
         owner_id: 1940490
         repo_id: 260749683
     'softprops/action-gh-release@v3.0.4':

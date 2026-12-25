@@ -39,10 +39,26 @@ async fn e2e() {
   });
 
   let logger = LoggerOptionsBuilder::new().color(true).error_format(ErrorFormat::Short).build();
-  let vars = VariableSet::from(&HashMap::from_iter([("baseUrl".into(), Value::String(addr.to_string()))]));
+  let index_version = std::env::var("EXPECTED_INDEX_VERSION").unwrap_or_else(|_| ".*".into());
+
+  let vars = VariableSet::from(&HashMap::from_iter([
+    ("baseUrl".into(), Value::String(addr.to_string())),
+    ("indexVersion".into(), Value::String(index_version)),
+  ]));
   let opts = RunnerOptionsBuilder::default().build();
 
-  for path in glob::glob(&format!("{}/src/tests/e2e/specs/*.hurl", env!("CARGO_MANIFEST_DIR"))).unwrap() {
+  let mut patterns = vec!["*.hurl"];
+
+  // Creating a scoped index replaces the existing one, so that is left to whoever runs the tests.
+  if std::env::var("E2E_SCOPED_INDEX").is_ok_and(|enabled| enabled == "1") {
+    patterns.push("scoped/*.hurl");
+  }
+
+  let specs = patterns
+    .into_iter()
+    .flat_map(|pattern| glob::glob(&format!("{}/src/tests/e2e/specs/{pattern}", env!("CARGO_MANIFEST_DIR"))).unwrap());
+
+  for path in specs {
     let Ok(path) = path else {
       continue;
     };
