@@ -20,8 +20,7 @@ mod tests;
 pub(crate) fn init() {
   let _ = *crate::schemas::SCHEMAS;
   let _ = *crate::matching::replacers::company_types::ORG_TYPES;
-  let _ = *crate::matching::replacers::addresses::ADDRESS_FORMS;
-  let _ = *crate::matching::replacers::ordinals::ORDINALS;
+  let _ = *crate::matching::addresses::ADDRESS_TAGGER;
   let _ = *crate::matching::names::org_types::SHORT_FORMS;
   let _ = *crate::matching::names::prefixes::PREFIXES;
 
@@ -64,10 +63,7 @@ mod testing {
 
   use crate::{
     Entity, Feature, SearchEntity,
-    matching::{
-      ScoreResult,
-      replacers::{addresses::ADDRESS_FORMS, company_types::ORG_TYPES, ordinals::ORDINALS},
-    },
+    matching::{ScoreResult, addresses::ADDRESS_TAGGER, replacers::company_types::ORG_TYPES},
     schemas::SCHEMAS,
   };
 
@@ -77,12 +73,9 @@ mod testing {
 
     assert!(SCHEMAS.len() > 50);
     assert!(ORG_TYPES.1.len() > 250);
-    assert!(ORDINALS.1.len() > 4000);
-    assert!(ADDRESS_FORMS.1.len() > 300);
+    assert!(ADDRESS_TAGGER.len() > 1000);
 
     assert_eq!(ORG_TYPES.0.patterns_len(), ORG_TYPES.1.len());
-    assert_eq!(ORDINALS.0.patterns_len(), ORDINALS.1.len());
-    assert_eq!(ADDRESS_FORMS.0.patterns_len(), ADDRESS_FORMS.1.len());
   }
 
   #[scoring_feature(TestFeature, name = "test_feature")]

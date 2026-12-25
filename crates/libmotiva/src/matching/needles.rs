@@ -21,6 +21,11 @@ impl<T> Needles<T> {
     Needles { automaton, payloads }
   }
 
+  #[cfg(test)]
+  pub(crate) fn len(&self) -> usize {
+    self.payloads.len()
+  }
+
   /// Finds every phrase delimited by word boundaries, including overlapping ones.
   pub(crate) fn find_overlapping(&self, text: &str) -> impl Iterator<Item = Match<'_, T>> {
     self
