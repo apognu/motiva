@@ -83,3 +83,19 @@ pub(crate) fn remove(aho: &AhoCorasick, haystack: &str) -> String {
   out.push_str(&haystack[cursor..]);
   out
 }
+
+#[cfg(test)]
+mod tests {
+  use std::path::Path;
+
+  use crate::matching::replacers::RigourData;
+
+  #[test]
+  fn excerpt_rigour_data_exists_upstream() {
+    let upstream = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/rigour/rust/data");
+
+    for path in RigourData::iter() {
+      assert!(upstream.join(path.as_ref()).is_file(), "{path} is embedded in debug builds but missing from rigour data");
+    }
+  }
+}
