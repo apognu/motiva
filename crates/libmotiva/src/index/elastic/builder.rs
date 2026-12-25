@@ -8,9 +8,7 @@ use anyhow::Context;
 use opensearch::cert::{Certificate, CertificateValidation};
 use opensearch::http::Url;
 use opensearch::http::transport::{SingleNodeConnectionPool, TransportBuilder};
-use opensearch::indices::IndicesGetAliasParts;
 use opensearch::{OpenSearch, auth::Credentials};
-use reqwest::StatusCode;
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 
 #[cfg(feature = "aws")]
@@ -91,21 +89,6 @@ impl ElasticsearchProvider {
     let _ = tokio::time::timeout(Duration::from_secs(5), provider.refresh_index_state()).await;
 
     Ok(provider)
-  }
-
-  /// Detect the scoped-entities alias, returning its name if it exists.
-  pub(crate) async fn detect_scoped_index(&self) -> Option<String> {
-    let alias = self
-      .es
-      .indices()
-      .get_alias(IndicesGetAliasParts::Index(&[&self.scoped_alias_name()]))
-      .send()
-      .await
-      .inspect_err(|err| tracing::warn!(error = %err, index = self.scoped_alias_name(), "could not check for scoped index alias"))
-      .map(|resp| resp.status_code())
-      .unwrap_or(StatusCode::NOT_FOUND);
-
-    (alias == StatusCode::OK).then(|| self.scoped_alias_name())
   }
 
   pub fn scoped_alias_name(&self) -> String {
@@ -189,9 +172,9 @@ mod tests {
       .await;
 
     Mock::given(method("GET"))
-      .and(path("/yente-entities/_mapping"))
+      .and(path("/_alias/yente-entities"))
       .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-          "yente-entities": { "mappings": { "_source": { "excludes": ["name_keys"] } } }
+          "yente-entities-default-014004011-20240101000000-abc": { "aliases": { "yente-entities": {} } }
       })))
       .mount(&server)
       .await;
@@ -393,9 +376,9 @@ mod tests {
         .await;
 
       Mock::given(method("GET"))
-        .and(path("/yente-entities/_mapping"))
+        .and(path("/_alias/yente-entities"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "yente-entities": { "mappings": { "_source": { "excludes": ["name_keys"] } } }
+            "yente-entities-default-014004011-20240101000000-abc": { "aliases": { "yente-entities": {} } }
         })))
         .mount(&server)
         .await;
@@ -415,7 +398,7 @@ mod tests {
         .await
         .unwrap()
         .into_iter()
-        .find(|request| request.url.path() == "/yente-entities/_mapping")
+        .find(|request| request.url.path() == "/_alias/yente-entities")
         .expect("no request reached the mock server, signing failed");
 
       (server.uri(), request)

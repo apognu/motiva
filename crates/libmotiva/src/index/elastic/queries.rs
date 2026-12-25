@@ -20,7 +20,7 @@ use crate::{
   error::MotivaError,
   index::{
     Candidate, Candidates, EntityHandle, IndexProvider,
-    elastic::{EsEntity, EsErrorResponse, EsHealth, EsResponse, config::IndexVersion},
+    elastic::{EsEntity, EsErrorResponse, EsHealth, EsResponse, config::IndexVersion, queries_v5_6},
   },
   matching::{MatchParams, extractors},
   model::{Entity, ResolveSchemaLevel, SearchEntity},
@@ -112,8 +112,7 @@ impl IndexProvider for ElasticsearchProvider {
       return Err(MotivaError::IndexUnavailable);
     }
 
-    let index_version = self.index_version();
-    let index_name = self.index_name(params.index_type);
+    let (index_name, index_version) = self.resolve_index(params.index_type);
     let query = build_query(catalog, index_version, &index_name, entity, params).await?;
 
     tracing::trace!(%query, "running query");
@@ -507,7 +506,11 @@ fn symbol_keys(symbol: &Symbol) -> Vec<String> {
   keys
 }
 
-fn build_shoulds(index_version: IndexVersion, entity: &SearchEntity, sample: usize) -> anyhow::Result<Vec<serde_json::Value>> {
+fn build_shoulds(index_version: IndexVersion, entity: &SearchEntity, sample: usize) -> Result<Vec<serde_json::Value>, MotivaError> {
+  if index_version == IndexVersion::V5_6 {
+    return queries_v5_6::build_shoulds(entity);
+  }
+
   let mut should = Vec::<serde_json::Value>::new();
 
   let names = entity.pick_names(sample).iter().map(|s| s.nfc().collect::<String>()).collect::<Vec<_>>();
