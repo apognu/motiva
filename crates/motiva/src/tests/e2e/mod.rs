@@ -7,7 +7,7 @@ use hurl::{
 use hurl_core::input::Input;
 
 use jiff::Span;
-use libmotiva::{ElasticsearchProvider, EsOptions};
+use libmotiva::{ElasticsearchProvider, EsOptions, IndexProvider};
 use tokio::net::TcpListener;
 
 use crate::{api::config::Config, run};
@@ -18,6 +18,8 @@ async fn e2e() {
   let provider = ElasticsearchProvider::new(option_env!("INDEX_URL").unwrap_or_else(|| "http://localhost:9200"), EsOptions::default())
     .await
     .unwrap();
+
+  let detected_version = provider.index_version();
 
   let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
   let addr = listener.local_addr().unwrap();
@@ -30,6 +32,7 @@ async fn e2e() {
     request_timeout: Span::from_str("10s").unwrap(),
     enrichment_max_recursion: 2,
     enrichment_query_limit: 200,
+    match_candidates: 10,
     weights,
     ..Default::default()
   };
@@ -47,11 +50,12 @@ async fn e2e() {
   ]));
   let opts = RunnerOptionsBuilder::default().build();
 
-  let mut patterns = vec!["*.hurl"];
+  let mut patterns = vec!["*.hurl".to_string(), format!("{detected_version}/*.hurl")];
 
   // Creating a scoped index replaces the existing one, so that is left to whoever runs the tests.
   if std::env::var("E2E_SCOPED_INDEX").is_ok_and(|enabled| enabled == "1") {
-    patterns.push("scoped/*.hurl");
+    patterns.push("scoped/*.hurl".to_string());
+    patterns.push(format!("scoped/{detected_version}/*.hurl"));
   }
 
   let specs = patterns
