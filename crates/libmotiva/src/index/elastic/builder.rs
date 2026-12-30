@@ -23,7 +23,9 @@ impl ElasticsearchProvider {
 
     let es = {
       let parsed_url = Url::parse(url).context("invalid index URL")?;
-      let transport_builder = TransportBuilder::new(SingleNodeConnectionPool::new(parsed_url));
+
+      // Scoped index creation has its own retries, which the client's would multiply.
+      let transport_builder = TransportBuilder::new(SingleNodeConnectionPool::new(parsed_url)).disable_retry();
 
       let transport = match options.tls {
         EsTlsVerification::Default => transport_builder,

@@ -126,7 +126,7 @@ mod tests {
       (
         MotivaError::IndexError(io::Error::new(ErrorKind::AddrInUse, anyhow::anyhow!("index error")).into()),
         StatusCode::INTERNAL_SERVER_ERROR,
-        "error from indexer: index error",
+        "error from indexer: IO error: index error",
       ),
       (MotivaError::InvalidSchema("invalid schema".into()), StatusCode::BAD_REQUEST, "bad request"),
       (MotivaError::IndexUnavailable, StatusCode::SERVICE_UNAVAILABLE, "the index is not ready, please try again later"),

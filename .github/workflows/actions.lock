@@ -9,7 +9,7 @@ workflows:
         - 'actions/upload-artifact@v7.0.2'
         - 'astral-sh/setup-uv@v10.3.3'
         - 'coverallsapp/github-action@v2.3.8'
-        - 'dtolnay/rust-toolchain@1.100.0'
+        - 'dtolnay/rust-toolchain@1.101.0'
         - 'swatinem/rust-cache@v2.9.3'
         - 'taiki-e/install-action@v2.90.7'
     '.github/workflows/docker.yml':
@@ -84,9 +84,9 @@ dependencies:
         commit: 'sha1-f87e5991a6d7451dcb8d9637bfbc97413f497069'
         owner_id: 5429470
         repo_id: 288485773
-    'dtolnay/rust-toolchain@1.100.0':
-        ref: '1.100.0'
-        commit: 'sha1-d5e4d57b030548f435d0befec15ff413a2c60eff'
+    'dtolnay/rust-toolchain@1.101.0':
+        ref: '1.101.0'
+        commit: 'sha1-4c1076c8ca0c844a9e464ff36e47574445b0b40a'
         owner_id: 1940490
         repo_id: 260749683
     'softprops/action-gh-release@v3.0.4':
