@@ -20,7 +20,7 @@ axum-extra = { version = "0.12.5", features = ["query", "typed-header"] }
 axum-macros = "0.5.0"
 base64 = "0.23.1"
 gcp_auth = { version = "0.13.0", features = ["aws-lc-rs"], optional = true }
-itertools = "0.15.0"
+itertools = "0.16.0"
 jiff = { version = "1.0.0", features = ["serde"] }
 json-subscriber = "0.3.0"
 libmotiva = { path = "../libmotiva" }
@@ -28,9 +28,9 @@ metrics = "0.25.0"
 metrics-exporter-prometheus = { version = "0.19.0", default-features = false, features = [
   "http-listener",
 ] }
-mimalloc = { version = "0.1.52" }
+mimalloc = { version = "3.7.3" }
 opentelemetry = { version = "0.33", features = ["trace"] }
-gcloud-observability = { version = "0.32", optional = true, default-features = false, features = [
+gcloud-observability = { version = "0.33", optional = true, default-features = false, features = [
   "trace-api",
   "tls-roots",
   "auth-default-crypto",
@@ -77,8 +77,10 @@ shadow-rs = "2.0.0"
 [dev-dependencies]
 axum-test = "21.0.0"
 glob = "0.3.3"
-hurl = "8.0.1"
-hurl_core = "8.0.1"
+# Hurl 8.1.0 does not compile with serde_json >= 1.0.155, move back to crates.io when a release includes this fix:
+# https://github.com/Orange-OpenSource/hurl/pull/5500
+hurl = { git = "https://github.com/Orange-OpenSource/hurl", rev = "1f22b52387cab8f331677ccdc79c665395cef56d" }
+hurl_core = { git = "https://github.com/Orange-OpenSource/hurl", rev = "1f22b52387cab8f331677ccdc79c665395cef56d" }
 nix = { version = "0.32.0", features = ["signal"] }
 rusty-fork = "0.3.1"
 serde-json-assert = "0.4.0"
