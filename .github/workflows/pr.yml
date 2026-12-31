@@ -28,4 +28,4 @@ jobs:
     with:
       tag: ${{ github.event.number }}
       push: false
-      minimal: true
+      matrix: ${{ needs.test.outputs.matrix }}
