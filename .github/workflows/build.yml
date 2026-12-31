@@ -24,7 +24,7 @@ jobs:
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@1.101.0
+      - uses: dtolnay/rust-toolchain@1.120.0
         with:
           components: clippy, rustfmt
 
@@ -53,12 +53,12 @@ jobs:
         with:
           python-version: "3.14"
 
-      - uses: dtolnay/rust-toolchain@1.101.0
+      - uses: dtolnay/rust-toolchain@1.120.0
         with:
           components: llvm-tools-preview
 
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@v2.91.10
+        uses: taiki-e/install-action@v2.91.12
         with:
           tool: cargo-llvm-cov
 
@@ -117,7 +117,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - uses: dtolnay/rust-toolchain@1.101.0
+      - uses: dtolnay/rust-toolchain@1.120.0
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.2
