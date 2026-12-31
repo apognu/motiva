@@ -35,3 +35,4 @@ jobs:
     with:
       tag: latest
       push: true
+      matrix: ${{ needs.test.outputs.matrix }}

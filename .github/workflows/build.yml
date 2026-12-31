@@ -7,6 +7,10 @@ on:
         description: Only build the feature combination with all features, instead of every combination
         type: boolean
         default: false
+    outputs:
+      matrix:
+        description: Feature combinations that were built, as JSON
+        value: ${{ jobs.generate-matrix.outputs.matrix }}
 
 permissions:
   contents: read

@@ -9,34 +9,18 @@ on:
       push:
         type: boolean
         required: true
-      minimal:
-        description: Only build the feature combination with all features, instead of every combination
-        type: boolean
-        default: false
+      matrix:
+        description: Feature combinations to package, as JSON
+        type: string
+        required: true
 
 jobs:
-  generate-matrix:
-    runs-on: ubuntu-26.04
-    outputs:
-      matrix: ${{ steps.generate.outputs.matrix }}
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-python@v7.1.0
-        with:
-          python-version: "3.14"
-      - name: Generate feature combinations
-        id: generate
-        run: |
-          combinations=$(python .github/scripts/featuresets.py ${{ inputs.minimal && '--minimal' || '' }})
-          echo "matrix=$combinations" >> $GITHUB_OUTPUT
-
   docker:
     runs-on: ubuntu-26.04
-    needs: generate-matrix
     strategy:
       fail-fast: false
       matrix:
-        combination: ${{ fromJson(needs.generate-matrix.outputs.matrix) }}
+        combination: ${{ fromJson(inputs.matrix) }}
     name: docker/features/${{ matrix.combination.features || 'base' }}
     steps:
       - name: Checkout
