@@ -28,7 +28,7 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: lint
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/faster' }} # TODO: drop ci/faster before merging
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Format
         run: cargo fmt --check
@@ -68,7 +68,7 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: test-cov
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/faster' }} # TODO: drop ci/faster before merging
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install the Python dependencies
         run: uv sync
@@ -125,7 +125,7 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: e2e
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/faster' }} # TODO: drop ci/faster before merging
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install Yente
         run: |
@@ -193,7 +193,7 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: release${{ matrix.combination.suffix }}
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/faster' }} # TODO: drop ci/faster before merging
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build
         run: cargo build --locked --release ${{ matrix.combination.features != '' && format('--features {0}', matrix.combination.features) || '' }}

@@ -4,10 +4,13 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
   - package-ecosystem: cargo
     directory: /
     schedule:
-      interval: daily
+      interval: weekly
     cooldown:
       default-days: 7
     groups:
@@ -15,6 +18,10 @@ updates:
         patterns:
           - "opentelemetry*"
           - "tracing-opentelemetry"
+          - "gcloud-observability"
+      cargo:
+        patterns: ["*"]
+        update-types: [minor, patch]
   - package-ecosystem: docker
     directory: /
     schedule:
