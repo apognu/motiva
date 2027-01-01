@@ -30,7 +30,7 @@ jobs:
           subject-path: ${{ github.workspace }}/motiva*
 
       - name: Create release
-        uses: softprops/action-gh-release@v3.0.4
+        uses: softprops/action-gh-release@v3.1.1
         with:
           name: motiva ${{ inputs.tag }}
           generate_release_notes: true
@@ -40,7 +40,7 @@ jobs:
           files: motiva*
 
       - name: Publish prerelease
-        uses: softprops/action-gh-release@v3.0.4
+        uses: softprops/action-gh-release@v3.1.1
         if: ${{ env.PRERELEASE == 'true' }}
         with:
           name: motiva ${{ inputs.tag }}
